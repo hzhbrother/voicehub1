@@ -11,7 +11,7 @@
         <button
           type="button"
           class="flex items-center gap-1.5 px-3 py-2 bg-bg-secondary border border-border-secondary hover:border-primary-30 hover:text-primary text-text-secondary text-[11px] font-bold rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          :disabled="disabled"
+          :disabled="disabled || busy"
           @click="fileInput?.click()"
         >
           <Upload :size="13" /> 上传图片
@@ -19,7 +19,7 @@
         <button
           type="button"
           class="flex items-center gap-1.5 px-3 py-2 bg-bg-secondary border border-border-secondary hover:border-primary-30 hover:text-primary text-text-secondary text-[11px] font-bold rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          :disabled="disabled"
+          :disabled="disabled || busy"
           @click="cameraInput?.click()"
         >
           <Camera :size="13" /> 拍照
@@ -28,7 +28,7 @@
           v-if="modelValue"
           type="button"
           class="flex items-center gap-1.5 px-3 py-2 bg-bg-secondary border border-border-secondary hover:border-error hover:text-error text-text-secondary text-[11px] font-bold rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          :disabled="disabled"
+          :disabled="disabled || busy"
           @click="emit('update:modelValue', '')"
         >
           <X :size="13" /> 移除
@@ -40,7 +40,7 @@
       type="file"
       accept="image/*"
       class="hidden"
-      :disabled="disabled"
+      :disabled="disabled || busy"
       @change="handleFile"
     />
     <input
@@ -49,33 +49,34 @@
       accept="image/*"
       capture="environment"
       class="hidden"
-      :disabled="disabled"
+      :disabled="disabled || busy"
       @change="handleFile"
     />
     <input
-      v-if="!modelValue || !String(modelValue).startsWith('data:')"
       :value="modelValue"
       type="text"
       :placeholder="placeholder"
-      :disabled="disabled"
+      :disabled="disabled || busy"
       :class="[inputClass, 'mt-2 disabled:cursor-not-allowed disabled:opacity-50']"
       @input="emit('update:modelValue', $event.target.value)"
     />
     <ProgressBar
-      v-if="progressActive"
+      v-if="busy"
       class="mt-2"
-      :percentage="progressPercentage"
+      :percentage="progress"
       :message="progressMessage"
-      :indeterminate="progressIndeterminate"
+      :indeterminate="processing"
     />
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { Upload, Camera, X, Image as ImageIcon } from '@lucide/vue'
 import { useToast } from '~/composables/useToast'
-import { useProgress } from '~/composables/useProgress'
+import { useServerErrors } from '~/composables/useLocaleText'
+import { uploadStorageFile } from '~/utils/storage-upload'
+import { storageCoverUrl } from '~/utils/storage-cover'
 import ProgressBar from '~/components/UI/ProgressBar.vue'
 
 const props = defineProps({
@@ -92,43 +93,34 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue'])
 const toast = useToast()
+const { localize: localizeServerError } = useServerErrors()
 const fileInput = ref(null)
 const cameraInput = ref(null)
+const busy = ref(false)
+const processing = ref(false)
+const progress = ref(0)
+const progressMessage = ref('')
+let controller = null
 
-// 图片处理进度（读取 → 压缩 → 生成）
-const {
-  percentage: progressPercentage,
-  message: progressMessage,
-  active: progressActive,
-  indeterminate: progressIndeterminate,
-  start: startProgress,
-  update: updateProgress,
-  complete: completeProgress,
-  reset: resetProgress
-} = useProgress()
+onBeforeUnmount(() => controller?.abort())
 
-// 压缩为最长边 maxSize 的 PNG，保留透明背景并控制存储体积
+// 压缩为最长边 maxSize 的 PNG，保留透明背景并控制上传体积
 const compressImage = (file) => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onprogress = (event) => {
-      if (event.lengthComputable) {
-        updateProgress(Math.min(30, Math.floor((event.loaded / event.total) * 30)), '读取图片...')
-      }
-    }
     reader.onload = () => {
-      updateProgress(35, '解析图片...')
       const img = new Image()
       img.onload = () => {
-        updateProgress(55, '压缩处理...')
         const scale = Math.min(1, props.maxSize / Math.max(img.width, img.height))
         const canvas = document.createElement('canvas')
         canvas.width = Math.max(1, Math.round(img.width * scale))
         canvas.height = Math.max(1, Math.round(img.height * scale))
         const ctx = canvas.getContext('2d')
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-        updateProgress(80, '生成图片数据...')
-        resolve(canvas.toDataURL('image/png'))
+        canvas.toBlob((blob) => {
+          if (!blob) return reject(new Error('图片处理失败'))
+          resolve(new File([blob], 'site-image.png', { type: 'image/png' }))
+        }, 'image/png')
       }
       img.onerror = () => reject(new Error('图片读取失败'))
       img.src = reader.result
@@ -150,15 +142,35 @@ const handleFile = async (event) => {
     toast.error('图片不能超过 10MB')
     return
   }
+  busy.value = true
+  processing.value = true
+  progress.value = 0
+  progressMessage.value = '处理图片...'
+  controller = new AbortController()
   try {
-    startProgress('处理图片...')
-    const dataUrl = await compressImage(file)
-    emit('update:modelValue', dataUrl)
-    completeProgress('图片处理完成')
-  } catch (err) {
-    console.error('处理图片失败:', err)
-    resetProgress()
-    toast.error('图片处理失败')
+    const compressed = await compressImage(file)
+    processing.value = false
+    const result = await uploadStorageFile('/api/admin/storage/site-image/uploads', compressed, {
+      signal: controller.signal,
+      onProgress: (value) => { progress.value = value },
+      onPhase: (phase) => {
+        progressMessage.value = phase === 'verifying' ? '校验图片...' : '上传图片...'
+        if (phase === 'verifying') progress.value = 100
+      }
+    })
+    emit('update:modelValue', storageCoverUrl(result.fileId))
+    toast.success('图片上传成功')
+  } catch (error) {
+    if (!controller?.signal.aborted) {
+      console.error('上传图片失败:', error)
+      toast.error(localizeServerError(error, '图片上传失败'))
+    }
+  } finally {
+    busy.value = false
+    processing.value = false
+    progress.value = 0
+    progressMessage.value = ''
+    controller = null
   }
 }
 </script>
