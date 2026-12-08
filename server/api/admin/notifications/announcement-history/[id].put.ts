@@ -7,6 +7,8 @@ import {
   NOTIFICATION_CONTENT_MAX_LENGTH
 } from '~~/server/utils/important-notification-policy'
 import { hasAdminPermission } from '~/utils/admin-permissions'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { getServerDate } from '~~/server/utils/serverTime'
 
 const ANNOUNCEMENT_TITLE_MAX_LENGTH = 120
 const MIN_SCROLL_SPEED = 8
@@ -101,11 +103,17 @@ export default defineEventHandler(async (event) => {
           announcementDisplayMode: displayMode,
           announcementScrollSpeed: scrollSpeed,
           announcementAlignment: alignment,
-          updatedAt: new Date()
+          updatedAt: getServerDate()
         })
         .where(eq(systemSettings.id, existing.id))
     }
   }
+
+  await recordAdminAudit(event, 'announcement.update', {
+    targetType: 'announcement',
+    targetId: rawId,
+    summary: { title }
+  })
 
   return {
     success: true,

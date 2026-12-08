@@ -9,6 +9,8 @@ import {
 } from '~~/server/utils/important-notification-policy'
 import { hasAdminPermission } from '~/utils/admin-permissions'
 import { enqueueAstrbotGroupEvent } from '~~/server/services/astrbotGroupService'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { getServerDate } from '~~/server/utils/serverTime'
 
 const ANNOUNCEMENT_TITLE_MAX_LENGTH = 120
 const MIN_SCROLL_SPEED = 8
@@ -90,7 +92,7 @@ export default defineEventHandler(async (event) => {
         announcementDisplayMode: displayMode,
         announcementScrollSpeed: scrollSpeed,
         announcementAlignment: alignment,
-        updatedAt: new Date()
+        updatedAt: getServerDate()
       })
       .where(eq(systemSettings.id, existing.id))
   } else {
@@ -129,6 +131,11 @@ export default defineEventHandler(async (event) => {
       console.error('转发站点公告到群聊失败:', error)
     }
   }
+
+  await recordAdminAudit(event, 'announcement.publish', {
+    targetType: 'announcement',
+    summary: { title, broadcastToGroups }
+  })
 
   return {
     success: true,

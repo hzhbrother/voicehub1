@@ -4,6 +4,8 @@ import { announcementHistory, systemSettings } from '~/drizzle/schema'
 import { createApiError } from '~~/server/utils/apiError'
 import { SERVER_ERROR_CODES } from '~~/server/config/constants'
 import { hasAdminPermission } from '~/utils/admin-permissions'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { getServerDate } from '~~/server/utils/serverTime'
 
 /**
  * 删除一条公告发布记录。
@@ -47,10 +49,15 @@ export default defineEventHandler(async (event) => {
     if (existing) {
       await db
         .update(systemSettings)
-        .set({ announcement: null, announcementTitle: null, updatedAt: new Date() })
+        .set({ announcement: null, announcementTitle: null, updatedAt: getServerDate() })
         .where(eq(systemSettings.id, existing.id))
     }
   }
 
+  await recordAdminAudit(event, 'announcement.delete', {
+    targetType: 'announcement',
+    targetId: rawId,
+    summary: { isActive: record.isActive }
+  })
   return { success: true }
 })

@@ -4,6 +4,8 @@ import { announcementHistory, systemSettings } from '~/drizzle/schema'
 import { createApiError } from '~~/server/utils/apiError'
 import { SERVER_ERROR_CODES } from '~~/server/config/constants'
 import { hasAdminPermission } from '~/utils/admin-permissions'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { getServerDate } from '~~/server/utils/serverTime'
 
 /**
  * 把一条历史公告设为当前展示中的公告。
@@ -58,7 +60,7 @@ export default defineEventHandler(async (event) => {
         announcementDisplayMode: record.displayMode,
         announcementScrollSpeed: record.scrollSpeed,
         announcementAlignment: record.alignment,
-        updatedAt: new Date()
+        updatedAt: getServerDate()
       })
       .where(eq(systemSettings.id, existing.id))
   } else {
@@ -71,5 +73,10 @@ export default defineEventHandler(async (event) => {
     })
   }
 
+  await recordAdminAudit(event, 'announcement.activate', {
+    targetType: 'announcement',
+    targetId: rawId,
+    summary: { title: record.title || '' }
+  })
   return { success: true }
 })
