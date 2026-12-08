@@ -330,22 +330,49 @@
                 {{ t('sourceReplace.selectHint') }}
               </p>
             </div>
-            <div class="flex items-center justify-end gap-3 shrink-0">
+            <div class="flex flex-wrap items-center gap-3 shrink-0">
               <button
-                class="px-5 py-2.5 text-xs font-bold text-text-tertiary hover:text-text-secondary"
-                @click="closeModal"
+                v-if="allowReplaceTitleArtist"
+                type="button"
+                :aria-pressed="replaceTitleArtist"
+                :disabled="applying"
+                class="flex items-center gap-2 px-3 py-2.5 text-[11px] font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                :class="
+                  replaceTitleArtist
+                    ? 'text-primary'
+                    : 'text-text-tertiary hover:text-text-secondary'
+                "
+                @click="replaceTitleArtist = !replaceTitleArtist"
               >
-                {{ t('sourceReplace.cancel') }}
+                <span
+                  class="w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0"
+                  :class="
+                    replaceTitleArtist
+                      ? 'bg-primary border-primary text-text-primary'
+                      : 'border-border-tertiary'
+                  "
+                >
+                  <Check v-if="replaceTitleArtist" :size="10" />
+                </span>
+                {{ t('sourceReplace.replaceTitleArtist') }}
               </button>
-              <button
-                :disabled="!selected || applying"
-                class="px-6 py-2.5 bg-primary-hover hover:bg-primary text-text-primary text-xs font-black rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-                @click="applySelection"
-              >
-                <Loader2 v-if="applying" :size="14" class="animate-spin" />
-                <ArrowLeftRight v-else :size="14" />
-                {{ applying ? t('sourceReplace.applying') : t('sourceReplace.apply') }}
-              </button>
+              <div class="flex items-center gap-3 ml-auto">
+                <button
+                  class="px-5 py-2.5 text-xs font-bold text-text-tertiary hover:text-text-secondary"
+                  @click="closeModal"
+                >
+                  {{ t('sourceReplace.cancel') }}
+                </button>
+                <button
+                  :disabled="!selected || applying"
+                  class="px-6 py-2.5 bg-primary-hover hover:bg-primary text-text-primary text-xs font-black rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  @click="applySelection"
+                >
+                  <Loader2 v-if="applying" :size="14" class="animate-spin" />
+                  <ArrowLeftRight v-else :size="14" />
+                  {{ applying ? t('sourceReplace.applying') : t('sourceReplace.apply') }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -377,7 +404,7 @@ import { useAudioPlayer } from '~/composables/useAudioPlayer'
 import { useLocale } from '~/utils/locale'
 import { getPlatformDisplayName } from '~/utils/platforms'
 import { isPluginPlatform } from '~/utils/pluginPlatform'
-import { normalizeForMatch } from '~/utils/song-name-normalize'
+import { normalizeMatchCandidate, songMatchLevel } from '~/utils/song-match'
 import { getCoverThumbUrl } from '~/utils/url'
 import { formatDuration } from '~/utils/timeUtils'
 
@@ -392,6 +419,10 @@ const props = defineProps({
   song: {
     type: Object,
     default: () => ({})
+  },
+  allowReplaceTitleArtist: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -421,6 +452,7 @@ const autoSearchPending = ref(false)
 const selectedKey = ref('')
 const selectedPageIndex = ref(0)
 const applying = ref(false)
+const replaceTitleArtist = ref(false)
 
 const platformResults = ref({})
 const platformStates = ref({})
@@ -516,105 +548,8 @@ const cancelSearch = (settleLoading = true) => {
   }
 }
 
-const splitArtists = (value) =>
-  String(value || '')
-    .split(/[/、,&＆]/)
-    .map((part) => normalizeForMatch(part))
-    .filter(Boolean)
-
-// 搜索结果的时长单位不统一：网易云返回毫秒，其余内置平台返回秒；插件单位未知，按数值量级判断
-const normalizeDurationValue = (duration, platform) => {
-  const value = Number(duration)
-  if (!Number.isFinite(value) || value <= 0) return null
-  if (platform === 'netease' || platform === 'netease-podcast') return Math.round(value / 1000)
-  if (platform === 'tencent' || platform === 'migu' || platform === 'bilibili') {
-    return Math.round(value)
-  }
-  return Math.round(value > 3600 ? value / 1000 : value)
-}
-
-const computeMatchScore = (title, artist, durationSeconds) => {
-  const normalizedTitle = normalizeForMatch(title)
-  const targetTitle = normalizeForMatch(props.song?.title || '')
-  let score = 0
-
-  if (normalizedTitle && targetTitle) {
-    if (normalizedTitle === targetTitle) score += 100
-    else if (normalizedTitle.includes(targetTitle) || targetTitle.includes(normalizedTitle)) {
-      score += 40
-    }
-  }
-
-  const resultArtists = splitArtists(artist)
-  const targetArtists = splitArtists(props.song?.artist)
-  let artistExact = false
-  let artistContains = false
-  for (const targetArtist of targetArtists) {
-    for (const resultArtist of resultArtists) {
-      if (targetArtist === resultArtist) artistExact = true
-      else if (targetArtist.includes(resultArtist) || resultArtist.includes(targetArtist)) {
-        artistContains = true
-      }
-    }
-  }
-  if (artistExact) score += 50
-  else if (artistContains) score += 20
-
-  const targetDuration = Number(props.song?.durationSeconds)
-  if (durationSeconds && Number.isFinite(targetDuration) && targetDuration > 0) {
-    const diff = Math.abs(targetDuration - durationSeconds)
-    if (diff <= 5) score += 20
-    else if (diff <= Math.max(10, targetDuration * 0.04)) score += 10
-  }
-
-  return score
-}
-
-const resolveResultPlatform = (item, requestedPlatform, sourceId) => {
-  const raw = String(item.actualMusicPlatform || item.musicPlatform || '').trim()
-  if (raw === 'netease-backup') return 'netease'
-  if (raw === 'qq-resolver') return 'tencent'
-  if (raw && raw !== 'native-music') return raw
-  const source = String(sourceId || '')
-  if (source.includes('netease')) return 'netease'
-  if (source.includes('tencent') || source.includes('vkeys')) return 'tencent'
-  if (source.includes('bilibili')) return 'bilibili'
-  if (source.includes('migu')) return 'migu'
-  return requestedPlatform
-}
-
-const normalizeResult = (item, requestedPlatform, sourceId, index) => {
-  const title = String(item.title || item.song || '').trim()
-  const artist = String(item.artist || item.singer || '').trim()
-  const musicId = String(item.musicId || item.id || '').trim()
-  if (!title || !musicId) return null
-
-  const musicPlatform = resolveResultPlatform(item, requestedPlatform, sourceId)
-  const durationSeconds = normalizeDurationValue(item.duration, musicPlatform)
-  const pages = Array.isArray(item.pages)
-    ? item.pages.map((page) => ({
-        cid: page.cid,
-        page: page.page,
-        part: page.part || '',
-        duration: Number(page.duration) || null
-      }))
-    : []
-
-  return {
-    key: `${requestedPlatform}:${musicPlatform}:${musicId}:${index}`,
-    index,
-    title,
-    artist,
-    album: String(item.album || '').trim(),
-    cover: String(item.cover || '').trim(),
-    musicPlatform,
-    musicId,
-    durationSeconds,
-    pages,
-    selectionToken: item.selectionToken || '',
-    score: computeMatchScore(title, artist, durationSeconds)
-  }
-}
+const normalizeResult = (item, requestedPlatform, sourceId, index) =>
+  normalizeMatchCandidate(item, requestedPlatform, sourceId, index, props.song)
 
 const searchPlatform = async (platform, keyword, signal, runId) => {
   try {
@@ -731,11 +666,7 @@ const stopPreview = () => {
   }
 }
 
-const matchLevel = (item) => {
-  if (item.score >= 140) return 'high'
-  if (item.score >= 70) return 'medium'
-  return 'low'
-}
+const matchLevel = (item) => songMatchLevel(item.score)
 
 const matchLabel = (item) => {
   const level = matchLevel(item)
@@ -804,7 +735,9 @@ const applySelection = async () => {
       musicId,
       cover: cover || '',
       durationSeconds: durationSeconds || null,
-      selectionToken: isPluginPlatform(item.musicPlatform) ? item.selectionToken || '' : ''
+      selectionToken: isPluginPlatform(item.musicPlatform) ? item.selectionToken || '' : '',
+      title: props.allowReplaceTitleArtist && replaceTitleArtist.value ? item.title : null,
+      artist: props.allowReplaceTitleArtist && replaceTitleArtist.value ? item.artist : null
     })
   } finally {
     applying.value = false
@@ -821,6 +754,7 @@ const resetState = () => {
   selectedKey.value = ''
   selectedPageIndex.value = 0
   applying.value = false
+  replaceTitleArtist.value = false
   platformResults.value = {}
   platformStates.value = {}
   platformErrors.value = {}

@@ -1,8 +1,10 @@
 import { db } from '~/drizzle/db'
 import { pluginBackupTables } from '~~/server/utils/music-source-plugins/backup'
+import { storageBackupTables } from '~~/server/utils/storage/file-backup'
 import {
   backupHistory,
   systemSettings,
+  adminAuditLogs,
   apiKeys,
   apiKeyPermissions,
   apiLogs,
@@ -137,6 +139,7 @@ export async function exportBackupData(): Promise<{ json: string; filename: stri
   }
 
   const tablesToBackup: Record<string, { query: () => Promise<any[]>; description: string }> = {
+    ...storageBackupTables,
     ...Object.fromEntries(Object.entries(pluginBackupTables).map(([name, table]) => [name, { query: () => db.select().from(table), description: '音源插件配置' }])),
     users: { query: () => db.select().from(users), description: '用户数据' },
     songs: { query: () => db.select().from(songs), description: '歌曲数据' },
@@ -160,6 +163,7 @@ export async function exportBackupData(): Promise<{ json: string; filename: stri
     apiKeys: { query: () => db.select().from(apiKeys), description: 'API密钥' },
     apiKeyPermissions: { query: () => db.select().from(apiKeyPermissions), description: 'API密钥权限' },
     apiLogs: { query: () => db.select().from(apiLogs), description: 'API访问日志' },
+    adminAuditLogs: { query: () => db.select().from(adminAuditLogs), description: '管理员操作审计日志' },
     emailTemplates: { query: () => db.select().from(emailTemplates), description: '邮件模板' },
     systemSettings: {
       query: async () => {

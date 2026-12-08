@@ -142,7 +142,7 @@
             <!-- 时间和音质显示 -->
             <div class="time-details-and-audio-q">
               <span class="current-time">{{ formatTime(control.currentTime.value) }}</span>
-              <div class="audio-quality" title="音质设置" @click="toggleQualitySettings">
+              <div v-if="showQualityControl" class="audio-quality" title="音质设置" @click="toggleQualitySettings">
                 <span>{{ currentQualityText }}</span>
               </div>
               <span
@@ -214,7 +214,7 @@
 
         <!-- 音质选择下拉菜单 -->
         <Transition name="quality-dropdown">
-          <div v-if="showQualitySettings" class="quality-dropdown" data-player-no-drag>
+          <div v-if="showQualitySettings && showQualityControl" class="quality-dropdown" data-player-no-drag>
             <div
               v-for="option in currentPlatformOptions"
               :key="option.value"
@@ -327,9 +327,10 @@ import { getBilibiliUrl, getCoverThumbUrl } from '~/utils/url'
 import { scrobbleSong } from '~/utils/neteaseApi'
 import { useLocale } from '~/utils/locale'
 import { isBilibiliSong } from '~/utils/bilibiliSource'
+import { getDirectPlayUrl } from '~/utils/playbackSource'
 import { PLATFORM_AUTHORIZED_PLATFORMS } from '~/utils/platforms'
 import { markPlaybackUrlInvalid } from '~/utils/invalidPlaybackUrls'
-import { isPreviewClipDuration } from '~/utils/preview-duration'
+import { isPreviewClipDuration, normalizeDurationSeconds } from '~/utils/preview-duration'
 import { useTheme } from '~/composables/useTheme'
 import {
   getCachedMusicUrlSource,
@@ -415,6 +416,8 @@ const NETEASE_SCROBBLE_MIN_SECONDS = 30
 const NETEASE_SCROBBLE_SHORT_AUDIO_RATIO = 0.8
 const MAX_NETEASE_SCROBBLE_RETRIES = 3
 const failedPlaybackSources = ref<string[]>([])
+// 已重载过直链的歌曲，避免同一首歌反复失败循环
+const retriedDirectPlayKeys = new Set()
 const neteaseScrobbleReportedKey = ref<string | null>(null)
 const neteaseScrobblePendingKey = ref<string | null>(null)
 const neteaseScrobbleRetryCount = ref(0)
@@ -485,7 +488,7 @@ const resolveFallbackUrl = () => {
   const song = activeSong.value
   if (!song) return null
 
-  const playUrl = normalizeHttpUrl(song.playUrl)
+  const playUrl = normalizeHttpUrl(getDirectPlayUrl(song))
   if (playUrl) return playUrl
 
   if (isBilibiliSong(song)) {
@@ -583,6 +586,7 @@ watch(
       lastOpenedFallbackSongId.value = null
       isFallbackHandling.value = false
       failedPlaybackSources.value = []
+      retriedDirectPlayKeys.clear()
       resetNeteaseScrobbleState()
       enhanced.resetRetryState()
     }
@@ -620,6 +624,7 @@ const buildFallbackResolveOptions = (song, excludeSources) => {
 // options.silent 为 true 时不弹内置换源提示，由调用方按场景自行提示
 const trySwitchPlaybackSource = async (options = { silent: false }) => {
   const song = activeSong.value
+  if (song?.audioSource === 'storage') return retryDirectPlayUrlOnce()
   if (!song?.musicPlatform || !song?.musicId || isBilibiliSong(song)) {
     return false
   }
@@ -766,17 +771,11 @@ const checkPlaybackStall = async () => {
   await handleError(new Error('音频加载超时'), { skipSourceSwitch: true })
 }
 
-const normalizeSongDurationSeconds = (value) => {
-  const duration = Number(value || 0)
-  if (!Number.isFinite(duration) || duration <= 0) return 0
-  return duration > 10000 ? duration / 1000 : duration
-}
-
 const isInvalidTencentAudio = (duration, url) => {
   if (activeSong.value?.musicPlatform !== 'tencent') return false
 
   const numericDuration = Number(duration)
-  const expectedDuration = normalizeSongDurationSeconds(
+  const expectedDuration = normalizeDurationSeconds(
     activeSong.value?.duration ?? activeSong.value?.durationSeconds
   )
   if (
@@ -794,9 +793,9 @@ const isInvalidTencentAudio = (duration, url) => {
 // 受授权控制的音源可能只返回试听片段；B 站与语音条目不参与判定
 const isPreviewAudio = (duration) => {
   const song = activeSong.value
-  if (!song || !PLATFORM_AUTHORIZED_PLATFORMS.includes(song.musicPlatform)) return false
+  if (!song || song.audioSource === 'storage' || !PLATFORM_AUTHORIZED_PLATFORMS.includes(song.musicPlatform)) return false
   if (song.sourceInfo?.type === 'voice') return false
-  const expected = normalizeSongDurationSeconds(song.duration ?? song.durationSeconds)
+  const expected = normalizeDurationSeconds(song.duration ?? song.durationSeconds)
   return isPreviewClipDuration(duration, expected)
 }
 
@@ -908,7 +907,7 @@ const getNeteaseScrobbleSourceId = (song, songId) => {
 }
 
 const getNeteaseScrobbleThreshold = (durationValue) => {
-  const normalizedDuration = normalizeSongDurationSeconds(durationValue)
+  const normalizedDuration = normalizeDurationSeconds(durationValue)
   if (!normalizedDuration) return NETEASE_SCROBBLE_MIN_SECONDS
   return Math.min(
     NETEASE_SCROBBLE_MIN_SECONDS,
@@ -955,7 +954,7 @@ const tryScrobbleNeteaseSong = async (currentTimeValue, durationValue, isEnded =
   const playEpoch = neteaseScrobblePlayEpoch.value
   try {
     const totalSec =
-      normalizeSongDurationSeconds(durationValue) || normalizeSongDurationSeconds(song.duration)
+      normalizeDurationSeconds(durationValue) || normalizeDurationSeconds(song.duration)
     const playTime = Math.max(
       1,
       Math.round(Math.min(currentTimeValue, totalSec || currentTimeValue))
@@ -1137,9 +1136,9 @@ const handleLoaded = async () => {
   )
 
   // 如果歌曲有平台信息，主动获取并等待歌词加载完成后单独传递歌词
-  if (props.song?.musicPlatform && props.song?.musicId) {
+  if ((props.song?.musicPlatform && props.song?.musicId) || props.song?.audioSource === 'storage') {
     // 主动触发歌词获取
-    await control.lyrics.fetchLyrics(props.song.musicPlatform, props.song.musicId, {
+    await control.lyrics.fetchLyrics(props.song.musicPlatform || '', props.song.musicId || '', {
       title: props.song.title,
       artist: props.song.artist,
       album: props.song.album
@@ -1193,8 +1192,49 @@ const handleLoaded = async () => {
   }, 100)
 }
 
+// 自定义直链歌曲无平台音源可换，失败后先重载一次再走打开原链接兜底
+// 重载/起播期间会再次触发 error 事件，用该标记忽略重入，避免连续失败计数被加两次
+let isRetryingDirectPlay = false
+const retryDirectPlayUrlOnce = async () => {
+  if (isRetryingDirectPlay) return false
+  const song = activeSong.value
+  const directUrl = getDirectPlayUrl(song)
+  if (!song?.id || !directUrl || (isBilibiliSong(song) && song.audioSource !== 'storage')) return false
+  if (song.musicPlatform && song.musicId && song.audioSource !== 'storage') return false
+  const songKey = getPreviewSongKey(song)
+  const element = audioPlayer.value
+  if (!songKey || !element || retriedDirectPlayKeys.has(songKey)) return false
+  retriedDirectPlayKeys.add(songKey)
+  isRetryingDirectPlay = true
+  control.hasError.value = false
+  const isCurrent = () => activeSong.value === song
+  try {
+    if (song.audioSource === 'storage') {
+      const { resolveStoragePlayback } = await import('~/utils/storage-playback')
+      const url = await resolveStoragePlayback(song, true)
+      if (!isCurrent()) return false
+      const position = element.currentTime
+      song.musicUrl = url
+      if (!await control.loadSong(song)) return false
+      if (!isCurrent()) return false
+      element.currentTime = Math.min(position, Math.max(0, element.duration - 0.1))
+      await element.play()
+      return true
+    }
+    element.load()
+    await element.play()
+    return true
+  } catch {
+    return false
+  } finally {
+    isRetryingDirectPlay = false
+  }
+}
+
 const handleError = async (error, options = { skipSourceSwitch: false }) => {
   clearStallWatch()
+  // 直链重载过程中产生的错误由重试流程自行处理，避免重复计数与重复兜底
+  if (isRetryingDirectPlay) return
   // 忽略主动清空 src 或关闭播放器导致的错误
   const audioEl = audioPlayer.value
   if (
@@ -1236,6 +1276,9 @@ const handleError = async (error, options = { skipSourceSwitch: false }) => {
     const switchedSource = await trySwitchPlaybackSource()
     if (switchedSource) return
   }
+
+  // 自定义直链歌曲无平台音源可换，失败后先重载直链一次
+  if (await retryDirectPlayUrlOnce()) return
 
   // 连续失败保护：对任意平台的歌曲在列表播放模式下都计入连续失败计数
   if (props.isPlaylistMode && control.playMode.value !== 'off') {
@@ -1470,6 +1513,9 @@ const reportedQuality = computed(() => control.isLoadingTrack.value ? undefined
 const actualQualityLabel = computed(() =>
   ['netease', 'netease-podcast'].includes(props.song?.musicPlatform)
     ? getNeteaseQualityLabel(reportedQuality.value) : null)
+// 音质是平台概念：存储来源或没有平台的歌曲不提供音质入口
+const showQualityControl = computed(() => Boolean(props.song?.musicPlatform) && props.song?.audioSource !== 'storage')
+
 const currentQualityText = computed(() => {
   if (!props.song || !props.song.musicPlatform) return '音质'
 
@@ -1513,8 +1559,14 @@ const rightTimeText = computed(() => {
 
 // 切换音质设置显示
 const toggleQualitySettings = () => {
+  if (!showQualityControl.value) return
   showQualitySettings.value = !showQualitySettings.value
 }
+
+// 歌曲切到无音质可选项时收起已展开的菜单
+watch(showQualityControl, (available) => {
+  if (!available) showQualitySettings.value = false
+})
 
 // 播放模式计算属性
 const playModeIcon = computed(() => {

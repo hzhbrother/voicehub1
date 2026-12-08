@@ -87,6 +87,10 @@ export const playTimes = pgTable(
     // 默认播出时段：用户投稿未选择时段时自动预选。同一时间最多一个，
     // 由下方部分唯一索引在数据库层兜底，不依赖调用方自觉。
     isDefault: boolean('isDefault').default(false).notNull(),
+    broadcastAutoStart: boolean('broadcastAutoStart').default(false).notNull(),
+    broadcastAutoChangedAt: timestamp('broadcastAutoChangedAt'),
+    broadcastStopAtEnd: boolean('broadcastStopAtEnd').default(false).notNull(),
+    broadcastMarkPlayed: boolean('broadcastMarkPlayed').default(false).notNull(),
   },
   (table) => [
     uniqueIndex('play_time_single_default_unique')
@@ -124,6 +128,8 @@ export const songs = pgTable('Song', {
   preferredPlayTimeId: integer('preferredPlayTimeId'),
   cover: text('cover'),
   playUrl: text('playUrl'),
+  // 上传到对象存储的歌曲文件 key（与 SystemSettings.storage* 配置配合）
+  storageKey: text('storageKey'),
   musicPlatform: text('musicPlatform'),
   musicId: text('musicId'),
   musicSourceData: jsonb('musicSourceData'),
@@ -142,6 +148,73 @@ export const songs = pgTable('Song', {
   // 全站投稿总量限额只按 createdAt 窗口计数，缺少以 createdAt 为前导列的索引会退化成全表扫
   index('song_created_at_idx').on(table.createdAt),
   index('song_requester_id_idx').on(table.requesterId)
+]);
+
+// 文件会话与成品共享身份，引用和清理状态跨实例持久化。
+export const storageFiles = pgTable('StorageFile', {
+  id: uuid('id').primaryKey(),
+  ownerId: integer('ownerId').references(() => users.id, { onDelete: 'set null' }),
+  purpose: text('purpose').notNull(),
+  targetHash: text('targetHash').notNull(),
+  temporaryKey: text('temporaryKey'),
+  objectKey: text('objectKey'),
+  fileName: text('fileName').notNull(),
+  extension: text('extension').notNull(),
+  contentType: text('contentType').notNull(),
+  expectedSize: bigint('expectedSize', { mode: 'number' }).notNull(),
+  size: bigint('size', { mode: 'number' }),
+  etag: text('etag'),
+  status: text('status').default('uploading').notNull(),
+  legacy: boolean('legacy').default(false).notNull(),
+  uploadExpiresAt: timestamp('uploadExpiresAt').notNull(),
+  expiresAt: timestamp('expiresAt').notNull(),
+  verifyToken: uuid('verifyToken'),
+  verifyUntil: timestamp('verifyUntil'),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+  updatedAt: timestamp('updatedAt').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('storage_file_object_unique').on(table.targetHash, table.objectKey),
+  uniqueIndex('storage_file_temporary_unique').on(table.targetHash, table.temporaryKey),
+  index('storage_file_expiry_idx').on(table.status, table.expiresAt),
+  index('storage_file_owner_idx').on(table.ownerId, table.status),
+  check('storage_file_status_check', sql`${table.status} IN ('uploading', 'verifying', 'ready', 'delete-pending', 'deleting', 'deleted', 'retained')`),
+  check('storage_file_size_check', sql`${table.expectedSize} >= 0 AND (${table.size} IS NULL OR ${table.size} >= 0)`),
+  check('storage_file_ready_check', sql`${table.status} <> 'ready' OR ${table.objectKey} IS NOT NULL`),
+  check('storage_file_verify_check', sql`(${table.status} = 'verifying') = (${table.verifyToken} IS NOT NULL AND ${table.verifyUntil} IS NOT NULL)`),
+]);
+
+export const storageFileReferences = pgTable('StorageFileReference', {
+  id: uuid('id').primaryKey(),
+  fileId: uuid('fileId').notNull().references(() => storageFiles.id, { onDelete: 'restrict' }),
+  songId: integer('songId').notNull().references(() => songs.id, { onDelete: 'cascade' }),
+  exclusive: boolean('exclusive').default(true).notNull(),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('storage_reference_song_unique').on(table.songId),
+  uniqueIndex('storage_reference_exclusive_unique').on(table.fileId).where(sql`${table.exclusive} = true`),
+  index('storage_reference_file_idx').on(table.fileId),
+]);
+
+export const storageCleanupJobs = pgTable('StorageCleanupJob', {
+  id: uuid('id').primaryKey(),
+  fileId: uuid('fileId').references(() => storageFiles.id, { onDelete: 'set null' }),
+  targetHash: text('targetHash').notNull(),
+  objectKey: text('objectKey').notNull(),
+  kind: text('kind').notNull(),
+  status: text('status').default('pending').notNull(),
+  attempts: integer('attempts').default(0).notNull(),
+  availableAt: timestamp('availableAt').notNull(),
+  leaseToken: uuid('leaseToken'),
+  leaseUntil: timestamp('leaseUntil'),
+  lastError: text('lastError'),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('storage_cleanup_object_unique').on(table.targetHash, table.objectKey),
+  index('storage_cleanup_due_idx').on(table.status, table.availableAt),
+  check('storage_cleanup_status_check', sql`${table.status} IN ('pending', 'running', 'done', 'held')`),
+  check('storage_cleanup_kind_check', sql`${table.kind} IN ('temporary', 'candidate', 'final')`),
+  check('storage_cleanup_attempt_check', sql`${table.attempts} >= 0`),
+  check('storage_cleanup_lease_check', sql`(${table.status} = 'running') = (${table.leaseToken} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL)`),
 ]);
 
 // 插件配置与不可变历史分开保存，部署快照引用精确版本。
@@ -204,6 +277,27 @@ export const schedules = pgTable('Schedule', {
   index('schedule_published_song_idx').on(table.isDraft, table.songId, table.playDate),
   index('schedule_published_date_idx').on(table.isDraft, table.playDate)
 ]);
+
+// 单一播出端。重复控制和曲目完成事件由数据库事务串行处理。
+export const broadcastPlayback = pgTable('BroadcastPlayback', {
+  id: integer('id').primaryKey(),
+  device: uuid('device').notNull(),
+  userId: integer('userId').notNull(),
+  authSession: text('authSession').notNull(),
+  expiresAt: timestamp('expiresAt').notNull(),
+  armedAt: timestamp('armedAt'),
+  run: uuid('run'),
+  playDate: date('playDate', { mode: 'string' }),
+  slotId: integer('slotId'),
+  queue: jsonb('queue').$type<number[]>(),
+  cursor: integer('cursor').default(0).notNull(),
+});
+
+// 同一天同一时段只触发一次自动开播。手动开播同样占用该时段的自动机会。
+export const broadcastStarts = pgTable('BroadcastStart', {
+  playDate: date('playDate', { mode: 'string' }).notNull(),
+  slotId: integer('slotId').notNull().references(() => playTimes.id, { onDelete: 'cascade' }),
+}, (table) => [primaryKey({ columns: [table.playDate, table.slotId] })]);
 
 // 排期备选池表
 export const scheduleSongPool = pgTable('ScheduleSongPool', {
@@ -293,13 +387,28 @@ export const astrbotBindingCodes = pgTable('AstrbotBindingCode', {
 }, (table) => [primaryKey({ columns: [table.userId, table.platform] }),
   uniqueIndex('AstrbotBindingCode_hash_unique').on(table.codeHash)]);
 
+// 绑定链接票据：由机器人在会话内发起，用户在浏览器确认后才落库为绑定。
+// consumedByUserId 记录确认账号，用于重试幂等（同一账号重复确认返回成功）。
+export const astrbotBindTickets = pgTable('AstrbotBindTicket', {
+  tokenHash: text('tokenHash').primaryKey(),
+  platform: text('platform').notNull(),
+  adapter: text('adapter').notNull(),
+  umo: text('umo').notNull(),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumedAt', { withTimezone: true }),
+  consumedByUserId: integer('consumedByUserId')
+}, (table) => [index('AstrbotBindTicket_expires_idx').on(table.expiresAt)]);
+
 // 每个用户每个平台一条绑定；适配器名与 UMO 实例名分离存储。
 export const astrbotBindings = pgTable('AstrbotBinding', {
   userId: integer('userId').notNull().references(() => users.id, { onDelete: 'cascade' }),
   platform: text('platform').notNull(),
   adapter: text('adapter').notNull(),
   umo: text('umo').notNull(),
-  boundAt: timestamp('boundAt').defaultNow().notNull()
+  boundAt: timestamp('boundAt').defaultNow().notNull(),
+  // 仅由本人验证后授予，每次重新绑定使用不同标识。
+  passwordResetGrantId: uuid('passwordResetGrantId')
 }, (table) => [primaryKey({ columns: [table.userId, table.platform] }), uniqueIndex('AstrbotBinding_umo_unique').on(table.umo)]);
 
 // AstrBot 待投递队列：插件无法被 VoiceHub 访问（内网/NAT）时，由插件主动轮询取件。
@@ -345,9 +454,12 @@ export const systemSettings = pgTable('SystemSettings', {
   instanceId: text('instance_id'),
   telemetryEnabled: boolean('telemetryEnabled').default(true).notNull(),
   enablePlayTimeSelection: boolean('enablePlayTimeSelection').default(false).notNull(),
+  broadcastEnhancedSafety: boolean('broadcastEnhancedSafety').default(true).notNull(),
   // 点歌时播出日期+时段是否强制必选（全局总开关，依赖 enablePlayTimeSelection）
   playSlotRequired: boolean('playSlotRequired').default(false).notNull(),
   siteTitle: text('siteTitle'),
+  organizationLabelZh: text('organizationLabelZh').default('').notNull(),
+  organizationLabelEn: text('organizationLabelEn').default('').notNull(),
   siteLogoUrl: text('siteLogoUrl'),
   schoolLogoHomeUrl: text('schoolLogoHomeUrl'),
   schoolLogoPrintUrl: text('schoolLogoPrintUrl'),
@@ -525,6 +637,29 @@ export const systemSettings = pgTable('SystemSettings', {
   platformOrder: text('platformOrder').default('["netease","tencent","bilibili","migu"]'),
   // 角色权限模板：按角色存权限码数组，NULL 时使用 app/utils/admin-permissions 内置默认模板
   rolePermissionTemplates: jsonb('rolePermissionTemplates').$type<Record<string, string[]> | null>(),
+
+  // 通用文件存储（S3 兼容对象存储）配置
+  storageEnabled: boolean('storageEnabled').default(false).notNull(),
+  storageProvider: text('storageProvider').default('custom-s3').notNull(),
+  storageAccessMode: text('storageAccessMode').default('public').notNull(),
+  storageAccountId: text('storageAccountId'),
+  storageEndpoint: text('storageEndpoint'),
+  storageRegion: text('storageRegion'),
+  storageBucket: text('storageBucket'),
+  storageAccessKey: text('storageAccessKey'),
+  storageSecretKey: text('storageSecretKey'),
+  storagePublicBaseUrl: text('storagePublicBaseUrl'),
+  storagePathPrefix: text('storagePathPrefix').default('songs').notNull(),
+  storageMaxFileSizeMb: integer('storageMaxFileSizeMb').default(100).notNull(),
+  storageAllowedExtensions: text('storageAllowedExtensions').default('mp3,m4a,flac,wav,ogg,aac').notNull(),
+  storagePresignPutExpiresSeconds: integer('storagePresignPutExpiresSeconds').default(900).notNull(),
+  storageSignedUrlTtlSeconds: integer('storageSignedUrlTtlSeconds').default(43200).notNull(),
+  storageSignedContentType: boolean('storageSignedContentType').default(true).notNull(),
+
+  // 日志管理：API 访问日志记录级别（off / errors / all），两类数据库日志保留天数（0 = 永久保留）
+  apiLogLevel: text('apiLogLevel').default('all').notNull(),
+  apiLogRetentionDays: integer('apiLogRetentionDays').default(90).notNull(),
+  auditLogRetentionDays: integer('auditLogRetentionDays').default(180).notNull(),
 });
 
 // 歌曲黑名单表
@@ -579,6 +714,30 @@ export const apiLogs = pgTable('api_logs', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   errorMessage: text('error_message'),
 });
+
+// 管理员操作审计日志表（仅记录后台语义化写操作，控制记录量）
+export const adminAuditLogs = pgTable('admin_audit_logs', {
+  id: serial('id').primaryKey(),
+  // 审计快照：操作者被删除后仍可追溯；长度与 NAME_MAX_LENGTH 对齐
+  actorId: integer('actor_id'),
+  actorName: varchar('actor_name', { length: 255 }),
+  // 语义动作码，如 schedule.publish、user.status、settings.update
+  action: varchar('action', { length: 80 }).notNull(),
+  targetType: varchar('target_type', { length: 50 }),
+  // 单个目标 ID；批量操作写 batch:<数量>，明细放 summary
+  targetId: varchar('target_id', { length: 200 }),
+  // 变更摘要（脱敏后 JSON 字符串）
+  summary: text('summary'),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  // 取值由 ADMIN_AUDIT_RESULT 保证：SUCCESS / FAILURE
+  result: varchar('result', { length: 10 }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('admin_audit_logs_created_idx').on(table.createdAt),
+  index('admin_audit_logs_actor_idx').on(table.actorId, table.createdAt),
+  index('admin_audit_logs_action_idx').on(table.action, table.createdAt),
+]);
 
 // 用户状态变更日志表
 export const userStatusLogs = pgTable('user_status_logs', {
@@ -887,6 +1046,8 @@ export type ApiLog = typeof apiLogs.$inferSelect;
 export type NewApiLog = typeof apiLogs.$inferInsert;
 export type UserStatusLog = typeof userStatusLogs.$inferSelect;
 export type NewUserStatusLog = typeof userStatusLogs.$inferInsert;
+export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
+export type NewAdminAuditLog = typeof adminAuditLogs.$inferInsert;
 export type SongCollaborator = typeof songCollaborators.$inferSelect;
 export type NewSongCollaborator = typeof songCollaborators.$inferInsert;
 export type CollaborationLog = typeof collaborationLogs.$inferSelect;

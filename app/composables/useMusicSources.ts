@@ -17,8 +17,9 @@ import {
   type SourceStatus
 } from '~/utils/musicSources'
 import { getBilibiliTrackUrl, searchBilibili, parseBilibiliId } from '~/utils/bilibiliSource'
-import { evaluateLyricDataMatch } from '~/utils/lyric/lyricMatchQuality'
+import { evaluateLyricDataMatch, hasWordTiming } from '~/utils/lyric/lyricMatchQuality'
 import { isPlaybackUrlInvalid } from '~/utils/invalidPlaybackUrls'
+import { normalizeDurationSeconds } from '~/utils/preview-duration'
 import { getNeteaseCatalogResult } from '~/utils/neteaseCatalog'
 import { getNeteaseQualityLevel } from './useAudioQuality'
 import { useLyricSettings } from './useLyricSettings'
@@ -95,6 +96,7 @@ type LyricProgressPayload = {
 type LyricProgressCallback = (payload: LyricProgressPayload) => void
 
 type LyricUpgradeMeta = {
+  audioVersion?: string
   selectionToken?: string
   songId?: number
   title?: string
@@ -147,7 +149,7 @@ const normalizeLyricMatchText = (value: string): string => {
     .toLowerCase()
     .replace(/\b(?:feat|ft)\.?\s*/gi, '')
     .replace(/[&＆]/g, 'and')
-    .replace(/[、;，,/|()（）·・\s\-_'"`~!?？！.。《》【】\[\]{}^*@#$%+=\\]+/g, '')
+    .replace(/[、;，,/|()（）·・\s\-_'"‘’“”`~!?？！.。《》【】\[\]{}^*@#$%+=\\]+/g, '')
 }
 
 /** 双向 includes */
@@ -349,7 +351,7 @@ const getLyricCacheKey = (
   // 优先级不同时抓取路径不同，结果可能不同；无显式 priority 的调用不区分
   const priority = meta?.priority || ''
   const durationBucket = meta?.duration ? Math.round(meta.duration / 5000) : 0
-  return `lyric-v2:${platform}:${id}:${title}:${artist}:${album}:${durationBucket}:${upgradeFlag}:${priority}:${settingsFlag}`
+  return `lyric-v3:${platform}:${id}:${title}:${artist}:${album}:${durationBucket}:${upgradeFlag}:${priority}:${settingsFlag}:${meta?.audioVersion || ''}`
 }
 
 const cloneLyricData = (data: LyricResultData): LyricResultData => ({
@@ -578,6 +580,8 @@ export const useMusicSources = () => {
         if (
           upgraded.data.yrc &&
           LYRIC_FORMAT_RANK.yrc < currentRank &&
+          // 平台偶尔会回传仅有行级时间戳的 YRC/QRC，归入 LRC 同级，不占真逐字的升级窗口
+          hasWordTiming(upgraded.data.yrc) &&
           tryAccept({ yrc: upgraded.data.yrc }, 'yrc')
         ) {
           currentData.yrc = upgraded.data.yrc
@@ -1785,8 +1789,6 @@ export const useMusicSources = () => {
           }
         ]
       }
-    } else if (source.id === 'ygking-qq') {
-      throw new Error('Ygking QQ 音乐仅支持播放链接获取')
     } else if (source.id === 'netease-ikun') {
       throw new Error('ikun 网易云仅支持播放链接获取')
     } else {
@@ -1987,18 +1989,14 @@ export const useMusicSources = () => {
           sourcesToTry.push({ source: miguSource, type: 'migu' as any })
         }
       } else if (platform === 'tencent') {
-        // QQ 音乐保留所有 Vkeys 路径，新增直连源仅作为最后回退。
+        // QQ 音乐使用 Vkeys v3/v2 路径
         const v3 = enabledSources.find((source) => source.id === 'vkeys-v3')
-        const ygkingSource = enabledSources.find((source) => source.id === 'ygking-qq')
         const v2 = enabledSources.find((source) => source.id === 'vkeys')
         if (v3) {
           sourcesToTry.push({ source: v3, type: 'tencent' })
         }
         if (v2) {
           sourcesToTry.push({ source: v2, type: 'tencent' })
-        }
-        if (ygkingSource) {
-          sourcesToTry.push({ source: ygkingSource, type: 'tencent' })
         }
       } else {
         // 网易云音乐平台（默认）
@@ -2118,24 +2116,6 @@ export const useMusicSources = () => {
             if (v2Response?.code === 200 && v2Response?.data?.url) {
               url = String(v2Response.data.url)
             }
-          } else if (source.id === 'ygking-qq') {
-            const qualityMap: Record<number, string> = {
-              4: '128',
-              8: '320',
-              10: 'flac',
-              11: 'master',
-              14: 'master'
-            }
-            const qualityKey = qualityMap[requestedQuality] || '320'
-            const response: any = await $fetch(source.baseUrl, {
-              params: { mid: idParam, quality: qualityKey },
-              timeout: source.timeout || 8000
-            })
-            if (response?.code === 0 && response?.data) {
-              const directUrl =
-                response.data[idParam] || response.data[Object.keys(response.data)[0]]
-              if (directUrl) url = String(directUrl)
-            }
           } else if (source.id === 'vkeys') {
             // Vkeys API
             const endpoint = type === 'tencent' ? 'tencent' : 'netease'
@@ -2249,15 +2229,37 @@ export const useMusicSources = () => {
    * NeteaseCloudMusicApi 优先，其次 vkeys；腾讯仅 vkeys
    */
   const getLyrics = async (
-    platform: 'netease' | 'tencent' | 'migu',
-    id: number | string,
+    platform: string | null | undefined,
+    id: number | string | null | undefined,
     meta?: LyricUpgradeMeta
   ): Promise<{
     success: boolean
     data?: { lrc: string; trans?: string; yrc?: string; ttml?: string }
     error?: string
   }> => {
-    return fetchLyricsWithoutUpgrade(platform, id, meta)
+    if (platform && id) return fetchLyricsWithoutUpgrade(platform as 'netease' | 'tencent' | 'migu', id, meta)
+    if (!meta?.title?.trim() || !meta?.artist?.trim()) return { success: false }
+    const priority = meta.priority || useLyricSettings().lyricPriority.value
+    const targets = (priority === 'official' ? ['netease'] : priority === 'qm' ? ['tencent'] : ['netease', 'tencent']) as Array<'netease' | 'tencent'>
+    for (const target of targets) {
+      if (!globalEnabledPlatforms.value.includes(target)) {
+        console.info(`[getLyrics] 元数据匹配跳过已停用平台: ${target}`)
+        continue
+      }
+      for (const keywords of buildLyricUpgradeQueries(meta).slice(0, 2)) {
+        try {
+          const searched = await searchSongs({ keywords, platform: target, type: 1, limit: 10 })
+          if (!searched.success || !Array.isArray(searched.data)) continue
+          const candidates = searched.data.filter((song: any) => song.musicId && (!song.musicPlatform || song.musicPlatform === target))
+            .map((song: any) => ({ ...song, duration: normalizeDurationSeconds(song.durationSeconds ?? song.duration) * 1000 || undefined }))
+          const matched = pickBestLyricCandidate(candidates, meta)
+          if (!matched?.musicId) continue
+          const result = await fetchLyricsWithoutUpgrade(target, matched.musicId, { ...meta, allowCrossPlatformUpgrade: false })
+          if (result.success) return result
+        } catch (error) { console.warn('[getLyrics] 元数据歌词匹配失败:', error) }
+      }
+    }
+    return { success: false }
   }
 
   /**

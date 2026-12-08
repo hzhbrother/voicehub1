@@ -54,6 +54,16 @@
               :class="inputClass"
             />
           </div>
+          <div v-if="canManageOrganizationLabels" class="space-y-2">
+            <p :class="labelClass">{{ locale.organizationLabel }}</p>
+            <label for="organization-label-zh" class="block text-xs text-text-secondary">{{ locale.organizationLabelZh }}</label>
+            <input id="organization-label-zh" v-model="formData.organizationLabelZh" type="text"
+              :class="inputClass" :maxlength="ORGANIZATION_LABEL_MAX_LENGTH" :placeholder="defaultOrganizationLabels.zh" />
+            <label for="organization-label-en" class="block text-xs text-text-secondary">{{ locale.organizationLabelEn }}</label>
+            <input id="organization-label-en" v-model="formData.organizationLabelEn" type="text"
+              :class="inputClass" :maxlength="ORGANIZATION_LABEL_MAX_LENGTH" :placeholder="defaultOrganizationLabels.en" />
+            <p class="text-xs text-text-tertiary">{{ locale.organizationLabelHint }}</p>
+          </div>
           <div>
             <label :class="labelClass">{{ locale.icpNumber }}</label>
             <input
@@ -596,6 +606,16 @@
           <Shield :size="16" class="text-error" /> {{ locale.securityPrivacy }}
         </h3>
         <div class="space-y-4">
+          <label class="flex items-center justify-between gap-4 p-3 rounded-xl border border-border-secondary bg-bg-primary-50">
+            <span>
+              <span class="block text-xs font-bold text-text-primary">{{ locale.broadcastEnhancedSafety }}</span>
+              <span class="block text-[10px] text-text-tertiary mt-0.5 leading-relaxed">{{ locale.broadcastEnhancedSafetyDesc }}</span>
+            </span>
+            <input type="checkbox" role="switch" :checked="formData.broadcastEnhancedSafety"
+              :disabled="!configLoaded || !can('system-settings:write')"
+              class="w-5 h-5 shrink-0 rounded border-border-secondary bg-bg-secondary cursor-pointer"
+              @click.prevent="broadcastSafetyChoice = !formData.broadcastEnhancedSafety" />
+          </label>
           <div class="rounded-xl border border-border-secondary bg-bg-primary-50">
             <div class="flex items-center justify-between p-3">
               <div class="pr-4">
@@ -1085,6 +1105,10 @@
       <!-- OAuth 第三方登录配置 -->
       <OAuthConfigManager v-if="canManageSensitiveSettings" v-model="formData" class="lg:col-span-2" />
     </fieldset>
+    <ConfirmDialog :show="broadcastSafetyChoice !== null"
+      :title="broadcastSafetyChoice ? locale.broadcastEnhancedSafetyEnable : locale.broadcastEnhancedSafetyDisable"
+      :message="broadcastSafetyChoice ? locale.broadcastEnhancedSafetyEnableWarning : locale.broadcastEnhancedSafetyDisableWarning"
+      type="warning" @close="broadcastSafetyChoice = null" @confirm="confirmBroadcastSafety" />
   </div>
 </template>
 
@@ -1111,6 +1135,7 @@ import {
 import AppSpinner from '~/components/UI/Common/AppSpinner.vue'
 import CustomSelect from '~/components/UI/Common/CustomSelect.vue'
 import ImageUploadInput from '~/components/UI/Common/ImageUploadInput.vue'
+import ConfirmDialog from '~/components/UI/ConfirmDialog.vue'
 import AppDatePicker from '~/components/UI/Common/AppDatePicker.vue'
 import EsaCaptchaWidget from '~/components/Auth/EsaCaptchaWidget.vue'
 import { useToast } from '~/composables/useToast'
@@ -1128,6 +1153,8 @@ import {
   resolveEsaCaptchaSceneId
 } from '~/utils/esaCaptcha'
 import { usePermissions } from '~/composables/usePermissions'
+import { PRIV_ORGANIZATION_LABEL } from '~/utils/admin-permissions'
+import { ORGANIZATION_LABEL_FIELDS, ORGANIZATION_LABEL_MAX_LENGTH, organizationLabels } from '~/utils/organization-labels'
 import { THEMES } from '~/composables/useTheme'
 import { stripSuperAdminOnlySettingFields } from '~/utils/settingsPermissions'
 import { CUSTOM_CSS_MAX_LENGTH, trimCustomCss } from '~/utils/custom-css-policy'
@@ -1138,7 +1165,10 @@ const { refreshSiteConfig, captchaEnabled, captchaProvider, esaCaptchaScenes } =
 const { siteConfig: locale, theme: themeLocale } = useLocale()
 const { can } = usePermissions()
 const canManageSensitiveSettings = computed(() => can('system-settings:secrets'))
+const canManageOrganizationLabels = computed(() => can(PRIV_ORGANIZATION_LABEL))
+const defaultOrganizationLabels = organizationLabels()
 const configLoaded = ref(false)
+const broadcastSafetyChoice = ref(null)
 const { localize: localizeServerError } = useServerErrors()
 const themeOptions = computed(() => THEMES.map((value) => ({ value, label: themeLocale.value?.[value] || value })))
 
@@ -1416,7 +1446,10 @@ watch([esaTestSceneId, esaTestReady], () => {
 })
 
 const formData = ref({
+  broadcastEnhancedSafety: true,
   siteTitle: '',
+  organizationLabelZh: '',
+  organizationLabelEn: '',
   siteLogoUrl: '',
   schoolLogoHomeDarkUrl: '',
   schoolLogoHomeLightUrl: '',
@@ -1509,6 +1542,13 @@ const formData = ref({
   enabledThemes: [...THEMES]
 })
 
+function confirmBroadcastSafety() {
+  if (broadcastSafetyChoice.value !== null && canManageSensitiveSettings.value && can('system-settings:write')) {
+    formData.value.broadcastEnhancedSafety = broadcastSafetyChoice.value
+  }
+  broadcastSafetyChoice.value = null
+}
+
 const originalData = ref({})
 
 // 当前限额类型和值的快捷访问
@@ -1587,6 +1627,9 @@ const loadConfig = async () => {
     const schoolLogoHome = splitThemeLogoUrl(data.schoolLogoHomeUrl)
     formData.value = {
       siteTitle: data.siteTitle || '',
+      broadcastEnhancedSafety: data.broadcastEnhancedSafety !== false,
+      organizationLabelZh: data.organizationLabelZh || '',
+      organizationLabelEn: data.organizationLabelEn || '',
       siteLogoUrl: data.siteLogoUrl || '',
       schoolLogoHomeDarkUrl: schoolLogoHome.dark,
       schoolLogoHomeLightUrl: schoolLogoHome.light,
@@ -1752,6 +1795,12 @@ const saveConfig = async () => {
     const requestPayload = canManageSensitiveSettings.value
       ? { ...configToSave }
       : stripSuperAdminOnlySettingFields(configToSave)
+    for (const field of ORGANIZATION_LABEL_FIELDS) {
+      if (!canManageOrganizationLabels.value || configToSave[field] === originalData.value?.[field]) delete requestPayload[field]
+    }
+    if (configToSave.broadcastEnhancedSafety === originalData.value?.broadcastEnhancedSafety) {
+      delete requestPayload.broadcastEnhancedSafety
+    }
     delete requestPayload.schoolLogoHomeDarkUrl
     delete requestPayload.schoolLogoHomeLightUrl
     // 关闭开关时不提交该键：库里遗留的超限值不应让整表单被接口拒绝
@@ -1788,6 +1837,9 @@ const saveConfig = async () => {
     formData.value = {
       ...formData.value,
       siteTitle: configToSave.siteTitle,
+      broadcastEnhancedSafety: savedSettings?.broadcastEnhancedSafety ?? formData.value.broadcastEnhancedSafety,
+      organizationLabelZh: savedSettings?.organizationLabelZh ?? formData.value.organizationLabelZh,
+      organizationLabelEn: savedSettings?.organizationLabelEn ?? formData.value.organizationLabelEn,
       siteLogoUrl: configToSave.siteLogoUrl,
       ...(formData.value.customCssEnabled ? { customCss: customCssDraft } : {}),
       legalConsentUpdatedDate:

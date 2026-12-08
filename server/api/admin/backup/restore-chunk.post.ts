@@ -1,9 +1,12 @@
 import { normalizeSubmittedTemplates } from '~~/server/utils/permission-admin'
-import { normalizePermissionTokens } from '~~/app/utils/admin-permissions'
+import { hasAdminPermission, normalizePermissionTokens, PRIV_ORGANIZATION_LABEL } from '~~/app/utils/admin-permissions'
+import { ORGANIZATION_LABEL_FIELDS, parseOrganizationLabel } from '~/utils/organization-labels'
 import { defineEventHandler, readBody } from 'h3'
 import { db } from '~/drizzle/db'
 import { restorePluginRecord } from '~~/server/utils/music-source-plugins/backup'
+import { quarantineStorageForRestore, restoreStorageRecord } from '~~/server/utils/storage/file-backup'
 import {
+  adminAuditLogs,
   apiKeyPermissions,
   apiKeys,
   apiLogs,
@@ -34,12 +37,16 @@ import { omitMaskedSystemSettingsSecrets } from '~~/server/api/admin/system-sett
 import { restoreAstrbotBindings } from '~~/server/utils/astrbot-backup'
 import { createApiError } from '~~/server/utils/apiError'
 import { clearDefaultPlayTime } from '~~/server/utils/play-time-default'
+import { readBroadcastPolicyBackup } from '~~/server/utils/play-slot'
+import { prepareBroadcastSafetyChange } from '~~/server/services/broadcastPlayback'
 import { validateThemeConfig } from '~~/server/utils/theme-config'
 import { SERVER_ERROR_CODES } from '~~/server/config/constants'
 import { normalizeScheduleVisibilitySettings } from '~~/server/utils/system-settings-defaults'
 import { getServerDate } from '~~/server/utils/serverTime'
 import { restoreCardCodeAssignmentRecord, syncRestoredCardCodeAssignment } from '~~/server/utils/card-code-backup'
 import { syncAllSequences } from '~~/server/utils/sequence-sync'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { sanitizeRestoredStorageKey } from '~~/server/utils/storage/song-storage'
 
 export default defineEventHandler(async (event) => {
   const user = event.context.user
@@ -50,6 +57,7 @@ export default defineEventHandler(async (event) => {
     tableName,
     records,
     mappings,
+    restoreBatchId,
     mode = 'merge',
     overwriteSuperAdmin = false,
     hasSuperAdminInBackup = false
@@ -63,6 +71,7 @@ export default defineEventHandler(async (event) => {
     throw createApiError(400, SERVER_ERROR_CODES.COMMON_INVALID_PARAMS, '无效的请求参数')
   }
 
+  await quarantineStorageForRestore()
   // 转换映射对象为Map
   const userIdMapping = new Map(
     Object.entries(mappings?.users || {}).map(([k, v]) => [Number(k), Number(v)])
@@ -121,6 +130,12 @@ export default defineEventHandler(async (event) => {
     try {
       await db.transaction(async (tx) => {
         switch (tableName) {
+          case 'storageFiles':
+          case 'storageFileReferences':
+          case 'storageCleanupJobs':
+            await restoreStorageRecord(tx, tableName, record, songIdMapping)
+            stats.created++
+            break
           case 'musicSourcePlugins':
           case 'musicSourcePluginRevisions':
           case 'musicSourceConfigState':
@@ -579,6 +594,7 @@ export default defineEventHandler(async (event) => {
               'artist',
               'semester',
               'cover',
+              'storageKey',
               'musicPlatform',
               'musicId',
               'musicSourceData',
@@ -593,6 +609,10 @@ export default defineEventHandler(async (event) => {
                 songData[field] = record[field]
               }
             })
+            // 备份是外部产物：storageKey 仅接受合法对象 key
+            if (songData.storageKey !== undefined) {
+              songData.storageKey = sanitizeRestoredStorageKey(songData.storageKey)
+            }
 
             if (record.playedAt) songData.playedAt = new Date(record.playedAt)
             else songData.playedAt = null
@@ -673,7 +693,7 @@ export default defineEventHandler(async (event) => {
           }
 
           case 'playTimes': {
-            const playTimeData: any = {}
+            const playTimeData: any = readBroadcastPolicyBackup(record)
             const playTimeFields = ['name', 'startTime', 'endTime', 'description', 'weekdays']
             playTimeFields.forEach((field) => {
               if (record.hasOwnProperty(field)) {
@@ -861,6 +881,16 @@ export default defineEventHandler(async (event) => {
           }
 
           case 'systemSettings': {
+            if (hasAdminPermission(user, PRIV_ORGANIZATION_LABEL)) {
+              for (const field of ORGANIZATION_LABEL_FIELDS) {
+                if (!Object.hasOwn(record, field)) continue
+                const label = parseOrganizationLabel(record[field])
+                if (label !== null) record[field] = label
+                else delete record[field]
+              }
+            } else {
+              for (const field of ORGANIZATION_LABEL_FIELDS) delete record[field]
+            }
             let systemSettingsData: any = {}
             const fields = [
               'enablePlayTimeSelection',
@@ -870,7 +900,9 @@ export default defineEventHandler(async (event) => {
               'enabledThemes',
               'telemetryEnabled',
               'siteTitle',
+              ...ORGANIZATION_LABEL_FIELDS,
               'siteLogoUrl',
+              'broadcastEnhancedSafety',
               'schoolLogoHomeUrl',
               'schoolLogoPrintUrl',
               'siteDescription',
@@ -988,7 +1020,26 @@ export default defineEventHandler(async (event) => {
               'legalConsentDocuments',
               'enabledPlatforms',
               'platformOrder',
-              'rolePermissionTemplates'
+              'storageEnabled',
+              'storageProvider',
+              'storageAccessMode',
+              'storageAccountId',
+              'storageEndpoint',
+              'storageRegion',
+              'storageBucket',
+              'storageAccessKey',
+              'storageSecretKey',
+              'storagePublicBaseUrl',
+              'storagePathPrefix',
+              'storageMaxFileSizeMb',
+              'storageAllowedExtensions',
+              'storagePresignPutExpiresSeconds',
+              'storageSignedUrlTtlSeconds',
+              'storageSignedContentType',
+              'rolePermissionTemplates',
+              'apiLogLevel',
+              'apiLogRetentionDays',
+              'auditLogRetentionDays'
             ]
             fields.forEach((field) => {
               if (record.hasOwnProperty(field)) {
@@ -1010,6 +1061,13 @@ export default defineEventHandler(async (event) => {
             for (const field of ['scheduleDaysBefore', 'scheduleDaysAfter']) {
               if (Object.prototype.hasOwnProperty.call(systemSettingsData, field) && (systemSettingsData[field] !== null && (!Number.isInteger(systemSettingsData[field]) || systemSettingsData[field] < 1 || systemSettingsData[field] > 730))) {
                 throw createApiError(400, SERVER_ERROR_CODES.COMMON_INVALID_PARAMS, `${field} 必须是 1-730 的正整数`)
+              }
+            }
+            if (Object.hasOwn(systemSettingsData, 'broadcastEnhancedSafety')) {
+              if (hasAdminPermission(user, 'system-settings:secrets') && typeof systemSettingsData.broadcastEnhancedSafety === 'boolean') {
+                await prepareBroadcastSafetyChange(tx, systemSettingsData.broadcastEnhancedSafety)
+              } else {
+                delete systemSettingsData.broadcastEnhancedSafety
               }
             }
             systemSettingsData = normalizeScheduleVisibilitySettings(systemSettingsData)
@@ -1913,6 +1971,53 @@ export default defineEventHandler(async (event) => {
             }
             break
           }
+
+          case 'adminAuditLogs': {
+            const auditAction =
+              typeof record.action === 'string' ? record.action.slice(0, 80) : ''
+            if (!auditAction) {
+              stats.warnings.push(`审计日志 ${record.id ?? ''} 缺少动作码，已跳过`)
+              break
+            }
+
+            const auditLogData: any = {
+              actorId: Number.isInteger(record.actorId) ? record.actorId : null,
+              actorName: record.actorName || null,
+              action: auditAction,
+              targetType: record.targetType ? String(record.targetType).slice(0, 50) : null,
+              targetId:
+                record.targetId !== null && record.targetId !== undefined
+                  ? String(record.targetId).slice(0, 200)
+                  : null,
+              summary: record.summary || null,
+              ipAddress: record.ipAddress || null,
+              userAgent: record.userAgent || null,
+              result: record.result === 'FAILURE' ? 'FAILURE' : 'SUCCESS',
+              createdAt: record.createdAt ? new Date(record.createdAt) : getServerDate()
+            }
+
+            if (mode === 'merge') {
+              await tx.insert(adminAuditLogs).values(auditLogData)
+              stats.created++
+            } else if (record.id) {
+              const existingAuditLog = await tx
+                .select({ id: adminAuditLogs.id })
+                .from(adminAuditLogs)
+                .where(eq(adminAuditLogs.id, record.id))
+                .limit(1)
+              if (existingAuditLog.length > 0) {
+                await tx.update(adminAuditLogs).set(auditLogData).where(eq(adminAuditLogs.id, record.id))
+                stats.updated++
+              } else {
+                await tx.insert(adminAuditLogs).values({ ...auditLogData, id: record.id })
+                stats.created++
+              }
+            } else {
+              await tx.insert(adminAuditLogs).values(auditLogData)
+              stats.created++
+            }
+            break
+          }
         }
       })
       stats.processed++
@@ -1953,6 +2058,21 @@ export default defineEventHandler(async (event) => {
     stats.warnings.push(`自增序列同步失败: ${seqErrorMsg}`)
     console.error('自增序列同步失败:', seqError)
   }
+
+  await recordAdminAudit(event, 'backup.restore-chunk', {
+    targetType: 'backup',
+    targetId: `chunk:${tableName}`,
+    summary: {
+      restoreBatchId,
+      mode,
+      overwriteSuperAdmin: shouldOverwriteSuperAdmin,
+      processed: stats.processed,
+      created: stats.created,
+      updated: stats.updated,
+      errors: stats.errors,
+      warningCount: stats.warnings.length
+    }
+  })
 
   return {
     success: true,

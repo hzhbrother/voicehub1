@@ -78,6 +78,9 @@
               <LazyAdminSongManagement />
             </div>
 
+            <!-- 播放控制 -->
+            <LazyBroadcastPlayback v-if="activeTab === 'playback' && permissions.canUsePage('playback')" />
+
             <!-- 排期管理 -->
             <div
               v-if="activeTab === 'schedule' && permissions.canAccessPage('schedule')"
@@ -174,6 +177,14 @@
               <LazyAdminSiteConfigManager />
             </div>
 
+            <!-- 存储配置 -->
+            <div
+              v-if="activeTab === 'storage' && permissions.canAccessPage('storage')"
+              class="animate-in fade-in slide-in-from-bottom-4 duration-500"
+            >
+              <LazyAdminStorageManager />
+            </div>
+
             <!-- 音源控制 -->
             <div
               v-if="activeTab === 'music-source' && permissions.canAccessPage('music-source')"
@@ -213,6 +224,22 @@
               <LazyAdminSystemBoard />
             </div>
 
+            <!-- 日志审计 -->
+            <div
+              v-if="activeTab === 'audit-log' && permissions.canAccessPage('audit-log')"
+              class="animate-in fade-in slide-in-from-bottom-4 duration-500"
+            >
+              <LazyAdminAuditLogPanel />
+            </div>
+
+            <!-- 日志管理 -->
+            <div
+              v-if="activeTab === 'logs' && permissions.canAccessPage('logs')"
+              class="animate-in fade-in slide-in-from-bottom-4 duration-500"
+            >
+              <LazyAdminLogManagement />
+            </div>
+
             <!-- 权限矩阵 -->
             <div
               v-if="activeTab === 'permissions' && permissions.canAccessPage('permissions')"
@@ -229,13 +256,15 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { Menu, ChevronUp } from '@lucide/vue'
 import { useAuth } from '~/composables/useAuth'
 import { usePermissions } from '~/composables/usePermissions'
 import { useSiteConfig } from '~/composables/useSiteConfig'
 import { useLocale } from '~/utils/locale'
 import { useScrollMemory } from '~/composables/useScrollMemory'
+
+const LazyBroadcastPlayback = defineAsyncComponent(() => import('~/components/Admin/BroadcastPlayback.vue'))
 
 // 使用站点配置
 const { siteTitle, initSiteConfig } = useSiteConfig()

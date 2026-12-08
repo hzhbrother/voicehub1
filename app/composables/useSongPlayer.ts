@@ -1,5 +1,7 @@
 import { getMusicUrl } from '~/utils/musicUrl'
 import { isBilibiliSong } from '~/utils/bilibiliSource'
+import { hasPlayableSource } from '~/utils/playbackSource'
+import { isStoragePlayback, resolveStoragePlayback } from '~/utils/storage-playback'
 import { useAudioPlayer, type PlayableSong } from './useAudioPlayer'
 import { useToast } from './useToast'
 import { useLocale } from '~/utils/locale'
@@ -19,13 +21,7 @@ export const useSongPlayer = () => {
   const { localize } = useServerErrors()
 
   // 判断歌曲是否可入队（有自定义链接、B站视频或平台ID）
-  const isPlayableSong = (s: Song | PlayableSong) => {
-    return Boolean(
-      (s.playUrl && s.playUrl.trim()) ||
-        isBilibiliSong(s) ||
-        (s.musicPlatform && s.musicId)
-    )
-  }
+  const isPlayableSong = (s: Song | PlayableSong) => hasPlayableSource(s)
 
   // 根据队列来源构建播放队列，返回队列与当前歌曲索引；来源为空时退化为单曲队列
   const buildQueue = (song: PlayableSong, queueSource?: (Song | PlayableSong)[]) => {
@@ -86,7 +82,9 @@ export const useSongPlayer = () => {
       let url = null
 
       // 平台歌曲按登录态取链，自定义链接由统一解析器兜底。
-      if (!isBilibiliSong(song)) {
+      if (isStoragePlayback(song)) {
+        url = await resolveStoragePlayback(song)
+      } else if (!isBilibiliSong(song)) {
         url = await getMusicUrl(song.musicPlatform, song.musicId, song.playUrl, {
           preferPlatformResolve: true,
           musicInfo: {

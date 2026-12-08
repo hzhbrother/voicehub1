@@ -2,7 +2,9 @@ import { createError, defineEventHandler, readBody } from 'h3'
 import { db } from '~/drizzle/db'
 import { isServerlessRuntime } from '~~/server/utils/serverless-runtime'
 import { pluginBackupTables } from '~~/server/utils/music-source-plugins/backup'
+import { storageBackupTables } from '~~/server/utils/storage/file-backup'
 import {
+  adminAuditLogs,
   apiKeys,
   apiKeyPermissions,
   apiLogs,
@@ -31,6 +33,7 @@ import {
   votes
 } from '~/drizzle/schema'
 import { inArray } from 'drizzle-orm'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
 import { promises as fs } from 'fs'
 import path from 'path'
 
@@ -77,11 +80,13 @@ export default defineEventHandler(async (event) => {
 
     // 定义要备份的表和对应的查询
     const tablesToBackup: Record<string, { query: () => Promise<any[]>; description: string }> = {
+      ...storageBackupTables,
       users: {
         query: async () => {
           const usersData = await db.select().from(users)
           const settingsData = await db.select().from(notificationSettings)
-          const bindingData = await db.select().from(astrbotBindings)
+          const bindingData = await db.select({ userId: astrbotBindings.userId, platform: astrbotBindings.platform,
+            adapter: astrbotBindings.adapter, umo: astrbotBindings.umo, boundAt: astrbotBindings.boundAt }).from(astrbotBindings)
 
           // 手动关联通知设置
           return usersData.map((user) => ({
@@ -399,6 +404,10 @@ export default defineEventHandler(async (event) => {
         query: () => db.select().from(apiKeyPermissions),
         description: 'API密钥权限'
       },
+      adminAuditLogs: {
+        query: () => db.select().from(adminAuditLogs),
+        description: '管理员操作审计日志'
+      },
       apiLogs: {
         query: async () => {
           const logsData = await db.select().from(apiLogs)
@@ -508,6 +517,9 @@ export default defineEventHandler(async (event) => {
     }
 
     let totalRecords = 0
+    if (tablesToProcess.includes('songs')) {
+      for (const name of Object.keys(storageBackupTables)) if (!tablesToProcess.includes(name)) tablesToProcess.push(name)
+    }
 
     if (includeSystemData) {
       for (const name of Object.keys(pluginBackupTables)) if (!tablesToProcess.includes(name)) tablesToProcess.push(name)
@@ -581,6 +593,17 @@ export default defineEventHandler(async (event) => {
 
     // 检测运行环境（与连接池等处共用一份判定）
     const isServerless = isServerlessRuntime()
+
+    await recordAdminAudit(event, 'backup.export', {
+      targetType: 'backup',
+      targetId: filename,
+      summary: {
+        tables,
+        includeSystemData,
+        records: totalRecords,
+        downloadMode: isServerless ? 'direct' : 'file'
+      }
+    })
 
     if (isServerless) {
       // 在无服务器环境中，直接返回备份数据供前端下载

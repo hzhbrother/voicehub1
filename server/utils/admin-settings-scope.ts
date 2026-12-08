@@ -1,4 +1,4 @@
-import { hasAdminPermission } from '../../app/utils/admin-permissions.ts'
+import { PRIV_LOGS, hasAdminPermission } from '../../app/utils/admin-permissions.ts'
 
 // 各模块配置的读写边界；未列出的字段不得通过模块接口读取或写入。
 export const ADMIN_SETTINGS_SCOPES = {
@@ -21,6 +21,35 @@ export const ADMIN_SETTINGS_SCOPES = {
   'music-source': {
     read: ['music-source:read', 'system-settings:read'], write: ['music-source:write', 'system-settings:write'],
     fields: ['enabledPlatforms', 'platformOrder']
+  },
+  // 歌曲存储（S3 兼容对象存储）：凭据只经本模块读写，SecretKey 以掩码返回。
+  // storage:write 属于凭据级能力（与 backup:write 同权），默认只授予 ADMIN；
+  // 通用系统设置接口仍把 16 个字段视为超管专属，避免低权角色经通用入口改存储目标。
+  storage: {
+    read: ['storage:read'], write: ['storage:write'],
+    fields: [
+      'storageEnabled',
+      'storageProvider',
+      'storageAccessMode',
+      'storageAccountId',
+      'storageEndpoint',
+      'storageRegion',
+      'storageBucket',
+      'storageAccessKey',
+      'storageSecretKey',
+      'storagePublicBaseUrl',
+      'storagePathPrefix',
+      'storageMaxFileSizeMb',
+      'storageAllowedExtensions',
+      'storagePresignPutExpiresSeconds',
+      'storageSignedUrlTtlSeconds',
+      'storageSignedContentType'
+    ]
+  },
+  // 日志管理：API 访问日志级别与数据库日志保留天数，仅超级管理员
+  logging: {
+    read: [PRIV_LOGS], write: [PRIV_LOGS],
+    fields: ['apiLogLevel', 'apiLogRetentionDays', 'auditLogRetentionDays']
   }
 } as const
 

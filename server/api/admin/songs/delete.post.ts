@@ -2,6 +2,8 @@ import { releaseCardCodeAfterSongWithdrawal } from '~~/server/services/cardCodeL
 import { db } from '~/drizzle/db'
 import { schedules, songs, votes, requestTimes } from '~/drizzle/schema'
 import { eq, sql } from 'drizzle-orm'
+import { recordAdminAudit } from '~~/server/utils/admin-audit'
+import { lockStorage, releaseDeletedSongStorage } from '~~/server/utils/storage/file-store'
 
 export default defineEventHandler(async (event) => {
   const user = event.context.user
@@ -16,8 +18,11 @@ export default defineEventHandler(async (event) => {
   }
 
   try {
+    let deletedSongSnapshot: { title?: string; artist?: string } | null = null
+
     // 使用事务确保删除操作的原子性
     const result = await db.transaction(async (tx) => {
+      await lockStorage(tx)
       // 在事务中重新检查歌曲是否存在
       const songResult = await tx.select().from(songs).where(eq(songs.id, body.songId)).limit(1).for('update')
       const song = songResult[0]
@@ -58,10 +63,12 @@ export default defineEventHandler(async (event) => {
       }
 
       // 删除歌曲
+      await releaseDeletedSongStorage(tx, [song.id])
       const deletedSong = await tx.delete(songs).where(eq(songs.id, body.songId)).returning()
       const deletedSongData = deletedSong[0]
 
       console.log(`成功删除歌曲: ${deletedSongData?.title}`)
+      deletedSongSnapshot = { title: deletedSongData?.title, artist: deletedSongData?.artist }
 
       return {
         message: '歌曲已成功删除',
@@ -69,6 +76,12 @@ export default defineEventHandler(async (event) => {
         deletedVotes: true,
         deletedSchedules: true
       }
+    })
+
+    await recordAdminAudit(event, 'song.delete', {
+      targetType: 'song',
+      targetId: body.songId,
+      summary: deletedSongSnapshot ?? {}
     })
 
     return result

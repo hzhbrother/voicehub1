@@ -118,6 +118,7 @@
 import {
   LayoutDashboard,
   CalendarDays,
+  Radio,
   Printer,
   Music2,
   BarChart3,
@@ -132,12 +133,15 @@ import {
   Ban,
   ListMusic,
   Globe,
+  HardDrive,
   Database,
   Lock,
   Ticket,
   GraduationCap,
   ShieldCheck,
-  Activity
+  Activity,
+  ScrollText,
+  FileText
 } from '@lucide/vue'
 import { useLocale } from '~/utils/locale'
 
@@ -184,7 +188,8 @@ const menuGroups = computed(() => [
         label: locale.value.menu?.dataAnalysis || '数据分析',
         id: 'data-analysis',
         permissionId: 'data-analysis'
-      }
+      },
+      { icon: Radio, label: locale.value.menu?.playback || '播放控制', id: 'playback' }
     ]
   },
   {
@@ -210,8 +215,11 @@ const menuGroups = computed(() => [
       { icon: Ticket, label: locale.value.menu?.cardCodes || '卡密管理', id: 'card-codes' },
       { icon: ListMusic, label: locale.value.menu?.musicSource || '音源控制', id: 'music-source' },
       { icon: Globe, label: locale.value.menu?.siteConfig || '站点配置', id: 'site-config' },
+      { icon: HardDrive, label: locale.value.menu?.storage || '存储配置', id: 'storage' },
       { icon: Database, label: locale.value.menu?.database || '数据库', id: 'database' },
       { icon: Activity, label: locale.value.menu?.systemBoard || '系统看板', id: 'system-board' },
+      { icon: ScrollText, label: locale.value.menu?.auditLog || '日志审计', id: 'audit-log' },
+      { icon: FileText, label: locale.value.menu?.logs || '日志管理', id: 'logs' },
       { icon: ShieldCheck, label: locale.value.menu?.permissions || '权限矩阵', id: 'permissions' }
     ]
   },

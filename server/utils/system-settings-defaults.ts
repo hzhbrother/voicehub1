@@ -1,4 +1,9 @@
-import { MUSIC_SOURCE_PLATFORMS } from '~~/server/config/constants'
+import {
+  MUSIC_SOURCE_PLATFORMS,
+  DEFAULT_API_LOG_LEVEL,
+  DEFAULT_API_LOG_RETENTION_DAYS,
+  DEFAULT_AUDIT_LOG_RETENTION_DAYS
+} from '~~/server/config/constants'
 import { DEFAULT_ASTRBOT_GROUP_EVENTS, DEFAULT_ASTRBOT_GROUP_THROTTLE } from '~~/server/utils/astrbot-group'
 import { DEFAULT_ASTRBOT_WEEKLY_CONFIG } from '~~/server/utils/astrbot-weekly-config'
 
@@ -17,10 +22,13 @@ export const normalizeScheduleVisibilitySettings = (settings) => {
 }
 
 export const SYSTEM_SETTINGS_DEFAULTS = {
+  broadcastEnhancedSafety: true,
   telemetryEnabled: true,
   enablePlayTimeSelection: false,
   playSlotRequired: false,
   siteTitle: 'VoiceHub',
+  organizationLabelZh: '',
+  organizationLabelEn: '',
   siteLogoUrl: '/favicon.ico',
   schoolLogoHomeUrl: null,
   schoolLogoPrintUrl: null,
@@ -131,10 +139,33 @@ export const SYSTEM_SETTINGS_DEFAULTS = {
   platformOrder: JSON.stringify([...MUSIC_SOURCE_PLATFORMS]),
   // 角色权限模板：null 表示使用 app/utils/admin-permissions 内置默认模板
   rolePermissionTemplates: null,
+  // 歌曲存储（S3 兼容对象存储）
+  storageEnabled: false,
+  storageProvider: 'custom-s3',
+  storageAccessMode: 'public',
+  storageAccountId: null,
+  storageEndpoint: null,
+  storageRegion: null,
+  storageBucket: null,
+  storageAccessKey: null,
+  storageSecretKey: null,
+  storagePublicBaseUrl: null,
+  storagePathPrefix: 'songs',
+  storageMaxFileSizeMb: 100,
+  storageAllowedExtensions: 'mp3,m4a,flac,wav,ogg,aac',
+  storagePresignPutExpiresSeconds: 900,
+  storageSignedUrlTtlSeconds: 43200,
+  storageSignedContentType: true,
+  // 日志管理：API 访问日志级别与数据库日志保留天数（0 = 永久保留）
+  apiLogLevel: DEFAULT_API_LOG_LEVEL,
+  apiLogRetentionDays: DEFAULT_API_LOG_RETENTION_DAYS,
+  auditLogRetentionDays: DEFAULT_AUDIT_LOG_RETENTION_DAYS,
 }
 
 export const PUBLIC_SETTINGS_FIELDS = [
   'siteTitle',
+  'organizationLabelZh',
+  'organizationLabelEn',
   'siteLogoUrl',
   'schoolLogoHomeUrl',
   'schoolLogoPrintUrl',

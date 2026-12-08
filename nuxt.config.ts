@@ -763,7 +763,8 @@ export default defineNuxtConfig({
     externals: {
       inline: ssrInlineLyricPackages
     },
-    timing: true,
+    // Nitro 2.14 的计时插件为嵌套入口注入错误的 ./timing.js 路径，导致服务启动失败。
+    timing: false,
     // 增加请求超时时间
     routeRules: {
       // 完全禁用所有API路由的缓存，确保每次都请求数据库
@@ -803,6 +804,11 @@ export default defineNuxtConfig({
         }
       },
       // 认证相关页面不缓存
+      '/bind/**': {
+        headers: {
+          'Cache-Control': 'no-store'
+        }
+      },
       '/login': {
         headers: {
           'Cache-Control': 'no-cache, no-store, must-revalidate',

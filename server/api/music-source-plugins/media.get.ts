@@ -26,7 +26,7 @@ export default defineEventHandler(async (event) => {
   if (range && !/^bytes=\d*-\d*$/.test(range)) throw pluginError('PLUGIN_INVALID_CONFIG', 400)
   const ticketHeaders = { ...ticket.headers, ...(range ? { range } : {}) }
   // serverless：先探测重定向链终点，终点为 https 直链时 302 让浏览器直连，音频流不经过函数
-  if (IS_SERVERLESS) {
+  if (IS_SERVERLESS && ticket.preferProxy !== true) {
     const probed = await probeFinalUrl(ticket.url, { headers: ticketHeaders, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(limits.mediaProbeMs)]) })
     if (probed && probed.url !== ticket.url && probed.url.startsWith('https://')) {
       setHeader(event, 'cache-control', 'private, no-store')
@@ -43,6 +43,12 @@ export default defineEventHandler(async (event) => {
   if (![200, 206, 416].includes(response.statusCode || 0)) {
     // 记录上游真实状态码与主机，区分机房 IP 被拒 / 直链过期 / 重定向丢头，否则只能看到笼统的 502
     console.warn(`[plugin-media] 回源失败 ${response.statusCode || 0}: ${(() => { try { return new URL(ticket.url).hostname } catch { return 'unknown' } })()}`)
+    response.destroy(); throw pluginError('PLUGIN_RESOLVE_FAILED')
+  }
+  // 上游用 200 + HTML/JSON 错误页冒充音频时直接失败，交给播放器换源而不是解码报错
+  const upstreamType = String(response.headers['content-type'] || '')
+  if (/^(text\/html|application\/json)/i.test(upstreamType)) {
+    console.warn(`[plugin-media] 上游返回非音频内容: ${upstreamType}`)
     response.destroy(); throw pluginError('PLUGIN_RESOLVE_FAILED')
   }
   setResponseStatus(event, response.statusCode!)

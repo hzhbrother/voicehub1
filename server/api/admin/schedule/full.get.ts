@@ -9,12 +9,16 @@ import {
   songReplayRequests
 } from '~/drizzle/schema'
 import { and, asc, count, countDistinct, eq, gte, lt, inArray, desc } from 'drizzle-orm'
+import { formatDateTime } from '~/utils/timeUtils'
 import { SUBMISSION_NOTE_STATUS } from '~~/server/config/constants'
 import {
   buildNameToUsersMap,
   formatDisambiguatedNameFromMap
 } from '~~/server/utils/userDisplayName'
 import { parseScheduleDateQuery } from '~~/server/utils/schedule-date-query'
+import { getServerDate } from '~~/server/utils/serverTime'
+import { loadSongStorageConfig } from '~~/server/utils/storage/settings'
+import { songStoragePlayback } from '~~/server/utils/storage/song-storage'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
@@ -68,6 +72,7 @@ export default defineEventHandler(async (event) => {
         songMusicId: songs.musicId,
         songDurationSeconds: songs.durationSeconds,
         songPlayUrl: songs.playUrl,
+        songStorageKey: songs.storageKey,
         songCardCodeId: songs.cardCodeId,
         songSubmissionNote: songs.submissionNote,
         songSubmissionNotePublic: songs.submissionNotePublic,
@@ -227,7 +232,7 @@ export default defineEventHandler(async (event) => {
     }
 
     // 获取重播申请元数据（按 ID 索引，展示时排期按 replayRequestId 取对应记录）
-    const replayMetadataByIdMap = new Map<number, { submissionNote: string | null; submissionNotePublic: boolean; submissionNotePublicStatus: string | null; preferredPlayTimeId: number | null }>()
+    const replayMetadataByIdMap = new Map<number, { createdAt: Date; submissionNote: string | null; submissionNotePublic: boolean; submissionNotePublicStatus: string | null; preferredPlayTimeId: number | null }>()
     if (songIds.length > 0) {
       const replayMetaData = await db
         .select()
@@ -241,6 +246,7 @@ export default defineEventHandler(async (event) => {
 
       for (const row of replayMetaData) {
         replayMetadataByIdMap.set(row.id, {
+          createdAt: row.createdAt,
           submissionNote: row.submissionNote,
           submissionNotePublic: row.submissionNotePublic,
           submissionNotePublicStatus: row.submissionNotePublicStatus,
@@ -248,6 +254,9 @@ export default defineEventHandler(async (event) => {
         })
       }
     }
+
+    const storageConfig = await loadSongStorageConfig()
+    const storageNow = getServerDate()
 
     // 格式化响应数据
     const formattedSchedules = schedulesData.map((schedule) => {
@@ -328,9 +337,10 @@ export default defineEventHandler(async (event) => {
             musicPlatform: schedule.songMusicPlatform || null,
             musicId: schedule.songMusicId || null,
             durationSeconds: schedule.songDurationSeconds || null,
-            playUrl: schedule.songPlayUrl || null,
+            ...songStoragePlayback({ playUrl: schedule.songPlayUrl, storageKey: schedule.songStorageKey }, storageConfig, storageNow),
             semester: schedule.songSemester || null,
             createdAt: schedule.songCreatedAt,
+            requestedAt: formatDateTime(replayMeta?.createdAt ?? schedule.songCreatedAt),
             submissionNote: hasReplayMeta ? replayMeta.submissionNote : null,
             submissionNotePublic: hasReplayMeta ? replayMeta.submissionNotePublic : false,
             submissionNotePublicStatus: hasReplayMeta ? (replayMeta.submissionNotePublicStatus || null) : null,

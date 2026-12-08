@@ -1,6 +1,10 @@
 import { db, songs, songReplayRequests, users } from '~/drizzle/db'
 import { desc, eq, sql, and } from 'drizzle-orm'
+import { formatDateTime } from '~/utils/timeUtils'
 import { buildNameToUsersMap, formatDisambiguatedNameFromMap } from '~~/server/utils/userDisplayName'
+import { getServerDate } from '~~/server/utils/serverTime'
+import { loadSongStorageConfig } from '~~/server/utils/storage/settings'
+import { songStoragePlayback } from '~~/server/utils/storage/song-storage'
 
 export default defineEventHandler(async (event) => {
   // 获取查询参数
@@ -38,6 +42,7 @@ export default defineEventHandler(async (event) => {
         preferredPlayDate: songs.preferredPlayDate,
         cover: songs.cover,
         playUrl: songs.playUrl,
+        storageKey: songs.storageKey,
         musicPlatform: songs.musicPlatform,
         musicId: songs.musicId,
         durationSeconds: songs.durationSeconds,
@@ -121,6 +126,7 @@ export default defineEventHandler(async (event) => {
       grade: d.user.grade,
       class: d.user.class,
       createdAt: d.createdAt,
+      requestedAt: formatDateTime(d.createdAt),
       status: d.status,
       preferredPlayTimeId: d.preferredPlayTimeId,
       submissionNote: d.submissionNote,
@@ -128,13 +134,20 @@ export default defineEventHandler(async (event) => {
     })
   })
 
+  const storageConfig = await loadSongStorageConfig()
+  const storageNow = getServerDate()
+
   return requests.map((item) => {
     const requestDetails = detailsMap.get(item.song.id) || []
     const latestRequest = requestDetails[0]
 
     return {
       ...item.song,
+      // 存储对象 key 只用于生成播放地址，不对接口消费者下发
+      storageKey: undefined,
+      ...songStoragePlayback({ playUrl: item.song.playUrl, storageKey: item.song.storageKey }, storageConfig, storageNow),
       requesterId: latestRequest?.userId || null,
+      requestedAt: latestRequest ? formatDateTime(latestRequest.createdAt) : null,
       preferredPlayTimeId: latestRequest?.preferredPlayTimeId ?? item.song.preferredPlayTimeId ?? null,
       // 重播申请不包含期望播出日期，不沿用原始投稿那个已过期的日期
       preferredPlayDate: null,

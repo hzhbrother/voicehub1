@@ -15,6 +15,15 @@ export const PRIV_ADMIN_CONSOLE = 'priv:admin-console'
 export const PRIV_ROLE_TEMPLATE = 'priv:role-template'
 // 站点级：按用户显式授权/拒权
 export const PRIV_GRANT = 'priv:grant'
+// 站点级：管理员审计与日志管理，仅供超级管理员。不进入权限目录，无法被显式授出
+export const PRIV_AUDIT = 'priv:audit'
+export const PRIV_LOGS = 'priv:logs'
+export const PRIV_ORGANIZATION_LABEL = 'priv:organization-label'
+
+// 私有码只在持有全站通配 `*`（即超级管理员模板）时生效；
+// `priv:*` 等域通配不得覆盖，避免把审计能力随通配授权扩散出去。
+export const PRIVATE_PERMISSION_CODES: readonly string[] = [PRIV_AUDIT, PRIV_LOGS, PRIV_ORGANIZATION_LABEL]
+const PRIVATE_PERMISSION_CODE_SET: ReadonlySet<string> = new Set(PRIVATE_PERMISSION_CODES)
 
 // 安全阀保护的站点级能力：移出其最后一个持有者会把站点锁死在无人可再授权的状态
 export const PROTECTED_PRIV_CODES: readonly string[] = [
@@ -26,6 +35,12 @@ export const PROTECTED_PRIV_CODES: readonly string[] = [
 // 角色分组：可进入后台的角色 / 管理员及以上的角色
 export const ADMIN_CONSOLE_ROLES: readonly string[] = ['SONG_ADMIN', 'ADMIN', 'SUPER_ADMIN']
 export const MANAGER_ROLES: readonly string[] = ['ADMIN', 'SUPER_ADMIN']
+
+// 受保护角色：仅现有超级管理员可授予或撤销，且必须通过二次验证
+export const SUPER_ADMIN_ROLE = 'SUPER_ADMIN'
+
+// 活跃超级管理员账号上限，防止全站权限被批量扩散
+export const MAX_SUPER_ADMIN_ACCOUNTS = 3
 
 // 权限码目录：与 server/utils/admin-permission-routes.ts 的接口守卫一一对应
 export const ADMIN_PERMISSION_CODES: readonly string[] = [
@@ -41,6 +56,12 @@ export const ADMIN_PERMISSION_CODES: readonly string[] = [
   'songs:bypass-limits',
   'schedule:read',
   'schedule:write',
+  'playback:read',
+  'playback:control',
+  'playback:configure',
+  'playback:mark-played',
+  'playback:remote-disarm',
+  'playback:emergency-stop',
   'stats:read',
   'play-times:read',
   'play-times:write',
@@ -83,6 +104,8 @@ export const ADMIN_PERMISSION_CODES: readonly string[] = [
   'smtp:test',
   'astrbot:read',
   'astrbot:write',
+  'storage:read',
+  'storage:write',
   'email-templates:read',
   'email-templates:write',
   'email-templates:delete',
@@ -104,6 +127,7 @@ export const ADMIN_PERMISSION_CODES: readonly string[] = [
   'music-source-plugins:write',
   // 页面码可单独显示入口；显式拒绝页面码可隐藏业务能力派生的入口。
   'page:overview',
+  'page:playback',
   'page:schedule',
   'page:print',
   'page:songs',
@@ -120,6 +144,7 @@ export const ADMIN_PERMISSION_CODES: readonly string[] = [
   'page:card-codes',
   'page:music-source',
   'page:site-config',
+  'page:storage',
   'page:database',
   'page:system-board',
   'page:permissions',
@@ -185,6 +210,9 @@ export const ROLE_PERMISSION_TEMPLATES_DEFAULT: Record<string, readonly string[]
     'system:read',
     'schedule:read',
     'schedule:write',
+    'playback:control',
+    'playback:configure',
+    'playback:mark-played',
     'stats:read',
     'play-times:read',
     'play-times:write',
@@ -221,6 +249,8 @@ export const ROLE_PERMISSION_TEMPLATES_DEFAULT: Record<string, readonly string[]
     'notifications:delete',
     'smtp:write',
     'smtp:test',
+    'storage:read',
+    'storage:write',
     'email-templates:read',
     'email-templates:write',
     'email-templates:delete',
@@ -241,6 +271,7 @@ export const ROLE_PERMISSION_TEMPLATES_DEFAULT: Record<string, readonly string[]
     'page:semesters',
     'page:card-codes',
     'page:music-source',
+    'page:storage',
     'page:password'
   ],
   SUPER_ADMIN: [PERMISSION_ALL]
@@ -249,6 +280,7 @@ export const ROLE_PERMISSION_TEMPLATES_DEFAULT: Record<string, readonly string[]
 // 后台页面 ID（侧边栏与 dashboard tab 共用），页面码统一为 `page:<id>`
 export const ADMIN_PAGE_IDS: readonly string[] = [
   'overview',
+  'playback',
   'schedule',
   'print',
   'songs',
@@ -265,10 +297,13 @@ export const ADMIN_PAGE_IDS: readonly string[] = [
   'card-codes',
   'music-source',
   'site-config',
+  'storage',
   'database',
   'system-board',
   'permissions',
-  'password'
+  'password',
+  'audit-log',
+  'logs'
 ]
 
 export const PAGE_PERMISSIONS: Record<string, readonly string[]> = Object.fromEntries(
@@ -279,6 +314,7 @@ export const PAGE_PERMISSIONS: Record<string, readonly string[]> = Object.fromEn
 export const PERMISSION_READ_DEPENDENCIES: Record<string, readonly string[]> = {
   'songs:read': ['songs:write', 'songs:review', 'songs:delete', 'schedule:read', 'schedule:write'],
   'schedule:read': ['schedule:write'],
+  'playback:read': ['playback:control', 'playback:configure', 'playback:mark-played', 'playback:remote-disarm', 'playback:emergency-stop'],
   'play-times:read': ['play-times:write'],
   'request-times:read': ['request-times:write'],
   'semesters:read': ['semesters:write', 'semesters:delete'],
@@ -291,6 +327,7 @@ export const PERMISSION_READ_DEPENDENCIES: Record<string, readonly string[]> = {
   'notifications:read': ['notifications:write', 'notifications:delete'],
   'smtp:read': ['smtp:write', 'smtp:test'],
   'astrbot:read': ['astrbot:write'],
+  'storage:read': ['storage:write'],
   'email-templates:read': ['email-templates:write', 'email-templates:delete'],
   'system-board:read': ['system-board:write'],
   'api-keys:read': ['api-keys:write'],
@@ -302,6 +339,7 @@ export const PERMISSION_READ_DEPENDENCIES: Record<string, readonly string[]> = {
 
 export const ADMIN_PAGE_CAPABILITIES: Record<string, readonly string[]> = {
   overview: ['stats:read', 'activities:read', 'system:read'],
+  playback: ['playback:read'],
   schedule: ['schedule:read', 'replay-requests:read'],
   print: ['schedule:read'],
   songs: ['songs:read'],
@@ -318,10 +356,13 @@ export const ADMIN_PAGE_CAPABILITIES: Record<string, readonly string[]> = {
   'card-codes': ['card-codes:read'],
   'music-source': ['music-source:read', 'music-source-plugins:read', 'system-settings:read'],
   'site-config': ['system-settings:read'],
+  storage: ['storage:read'],
   database: ['database:read', 'backup:read', 'backup:restore'],
   'system-board': ['system-board:read'],
   permissions: [PRIV_ROLE_TEMPLATE],
-  password: []
+  password: [],
+  'audit-log': [PRIV_AUDIT],
+  logs: [PRIV_LOGS]
 }
 
 function isPermissionToken(token: unknown): token is string {
@@ -474,11 +515,19 @@ export function canAssignRole(
   role: string,
   availableRoles: readonly string[] = ROLE_TEMPLATE_KEYS
 ): boolean {
-  return (
-    hasAdminPermission(user, 'users:assign-role') &&
-    availableRoles.includes(role) &&
-    role !== 'SUPER_ADMIN'
-  )
+  if (!hasAdminPermission(user, 'users:assign-role') || !availableRoles.includes(role)) return false
+  if (role === SUPER_ADMIN_ROLE) return user?.role === SUPER_ADMIN_ROLE
+  return true
+}
+
+// 涉及超级管理员身份的授予或撤销；服务端与 UI 共用此判据决定是否要求二次验证
+// 两端均可传 null：null 分别表示新建账号与账号退出（删除/不再是后台账号）
+export function isSuperAdminRoleTransition(
+  previousRole?: string | null,
+  nextRole?: string | null
+): boolean {
+  if (previousRole === nextRole) return false
+  return previousRole === SUPER_ADMIN_ROLE || nextRole === SUPER_ADMIN_ROLE
 }
 
 // 将用户级通配拒绝拆成具体拒绝，允许逐项恢复用户权限。
@@ -513,6 +562,7 @@ export function isPermissionDenied(perms: readonly string[], code: string): bool
 export function hasPermission(perms: readonly string[], code: string): boolean {
   if (!Array.isArray(perms) || !code) return false
   if (isPermissionDenied(perms, code)) return false
+  if (PRIVATE_PERMISSION_CODE_SET.has(code)) return perms.includes(PERMISSION_ALL)
   const dependencies = PERMISSION_READ_DEPENDENCIES[code]
   return perms.some((token) => !token.startsWith('!') && matchesToken(token, code)) ||
     (Array.isArray(dependencies) && dependencies.some((action) => hasPermission(perms, action)))

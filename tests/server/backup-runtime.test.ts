@@ -8,6 +8,7 @@ import { lookup } from 'node:dns/promises'
 import test from 'node:test'
 import { publicAddress, unacceptableAddress } from '../../server/utils/music-source-plugins/network.ts'
 import { maskSystemSettingsSecrets, omitMaskedSystemSettingsSecrets } from '../../server/api/admin/system-settings/secretMask.ts'
+import { classifyCleanupError } from '../../server/utils/storage/cleanup-policy.ts'
 
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8')
 const codes = new Proxy({}, { get: (_target, key) => key })
@@ -72,6 +73,23 @@ test('备份上传拒绝重定向，不把正文和凭据发往下一跳', async
   assert.equal(targetRequests, 0)
 })
 
+test('真实出站失败可按清理原因分类', async (t) => {
+  const base = await listen(t, (req, res) => {
+    if (req.url === '/redirect') { res.writeHead(307, { Location: '/target' }); res.end() }
+    // 不响应，等待调用方超时
+  })
+  const { fetchSafeOutbound } = outbound()
+  const reason = (promise: Promise<unknown>) => promise.then(() => 'ok', classifyCleanupError)
+  assert.equal(await reason(fetchSafeOutbound(base + '/redirect', { method: 'DELETE' })), 'redirect')
+  assert.equal(await reason(fetchSafeOutbound(base + '/hang', { method: 'DELETE', signal: AbortSignal.timeout(100) })), 'timeout')
+  const closed = http.createServer()
+  await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const port = (closed.address() as { port: number }).port
+  await new Promise<void>((resolve) => closed.close(() => resolve()))
+  assert.equal(await reason(fetchSafeOutbound(`http://127.0.0.1:${port}/x`, { method: 'DELETE' })), 'network')
+  assert.equal(await reason(fetchSafeOutbound('http://169.254.169.254/x', { method: 'DELETE' })), 'blocked')
+})
+
 test('备份在建连时重新校验 DNS，拦截预检查后的地址变更', async () => {
   let lookups = 0
   const resolve = async () => [{ address: ++lookups === 1 ? '8.8.8.8' : '169.254.169.254', family: 4 }]
@@ -115,6 +133,11 @@ test('自动备份包含派发流水，设置脱敏覆盖机器人令牌且保�
     ...tables,
     db: { select: () => ({ from: async (table) => data[table] || [] }) },
     pluginBackupTables: {}, createApiError, SERVER_ERROR_CODES: codes,
+    storageBackupTables: {
+      storageFiles: { query: async () => [], description: '存储文件元信息' },
+      storageFileReferences: { query: async () => [], description: '存储文件引用' },
+      storageCleanupJobs: { query: async () => [], description: '存储清理记录（恢复后暂停）' }
+    },
     uploadToS3() {}, fetchSafeOutbound() {}, getServerDate: () => new Date('2026-10-31T12:00:00Z'),
     maskSystemSettingsSecrets, omitMaskedSystemSettingsSecrets,
     desc() {}, eq() {}, lt() {}, sql() {}, enqueueAstrbotGroupEvent() {}

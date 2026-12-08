@@ -6,7 +6,7 @@
  * 未登记的后台接口默认拒绝并记录日志。
  * 表与 server/api/admin 下的端点逐一对应，由 tests/server/admin-permission-routes.test.ts 校验等价性。
  */
-import { PRIV_ADMIN_CONSOLE } from '../../app/utils/admin-permissions.ts'
+import { PRIV_ADMIN_CONSOLE, PRIV_AUDIT, PRIV_LOGS } from '../../app/utils/admin-permissions.ts'
 import { ADMIN_SETTINGS_SCOPES } from './admin-settings-scope.ts'
 
 type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -41,6 +41,11 @@ export const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
   { p: 'schedule/*', m: GET_METHODS, any: ['schedule:read'] },
   { p: 'schedule', m: WRITE_METHODS, any: ['schedule:write'] },
   { p: 'schedule/*', m: WRITE_METHODS, any: ['schedule:write'] },
+  { p: 'playback', m: GET_METHODS, any: ['playback:read'] },
+  { p: 'playback/:id', m: ['PUT'], any: ['playback:configure'] },
+  { p: 'playback/control', m: ['POST'], any: ['playback:control'] },
+  { p: 'playback/sync', m: ['POST'], any: ['playback:control'] },
+  { p: 'playback/remote', m: ['POST'], any: ['playback:remote-disarm', 'playback:emergency-stop'] },
   { p: 'replay-requests', m: GET_METHODS, any: ['replay-requests:read'] },
   { p: 'replay-requests/*', m: WRITE_METHODS, any: ['replay-requests:write'] },
   { p: 'play-times', m: GET_METHODS, any: ['play-times:read'] },
@@ -126,6 +131,16 @@ export const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
   { p: 'system-board/*', m: GET_METHODS, any: ['system-board:read'] },
   { p: 'system-board/*', m: WRITE_METHODS, any: ['system-board:write'] },
 
+  // 审计日志：仅超级管理员（私有码，不在权限目录中）
+  { p: 'audit-logs', m: GET_METHODS, any: [PRIV_AUDIT] },
+  { p: 'audit-logs/*', m: GET_METHODS, any: [PRIV_AUDIT] },
+
+  // 日志管理：查询/导出与清理同样仅超级管理员
+  { p: 'log-management', m: GET_METHODS, any: [PRIV_LOGS] },
+  { p: 'log-management/*', m: GET_METHODS, any: [PRIV_LOGS] },
+  { p: 'log-management/**', m: GET_METHODS, any: [PRIV_LOGS] },
+  { p: 'log-management/cleanup', m: WRITE_METHODS, any: [PRIV_LOGS] },
+
   // 权限管理：角色权限模板（权限矩阵页）
   { p: 'permissions/matrix', m: GET_METHODS, any: ['priv:role-template'] },
   { p: 'permissions/matrix', m: WRITE_METHODS, any: ['priv:role-template'] },
@@ -146,6 +161,21 @@ export const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
   { p: 'backup/**', m: GET_METHODS, any: ['backup:read'] },
   { p: 'backup/*', m: WRITE_METHODS, any: ['backup:write'] },
   { p: 'backup/**', m: WRITE_METHODS, any: ['backup:write'] },
+
+  // 歌曲存储（S3 兼容对象存储）
+  { p: 'storage/config', m: GET_METHODS, any: ['songs:write'] },
+  { p: 'storage/presign', m: ['POST'], any: ['songs:write'] },
+  { p: 'storage/test', m: ['POST'], any: ['storage:write'] },
+  { p: 'storage/song-audio/uploads', m: ['POST'], any: ['songs:write'] },
+  { p: 'storage/song-audio/uploads/*', m: ['GET', 'HEAD', 'DELETE'], any: ['songs:write'] },
+  { p: 'storage/song-audio/uploads/*/complete', m: ['POST'], any: ['songs:write'] },
+  { p: 'storage/song-cover/uploads', m: ['POST'], any: ['songs:write'] },
+  { p: 'storage/song-cover/uploads/*', m: ['GET', 'HEAD', 'DELETE'], any: ['songs:write'] },
+  { p: 'storage/song-cover/uploads/*/complete', m: ['POST'], any: ['songs:write'] },
+  { p: 'storage/cleanup', m: GET_METHODS, any: ['storage:read'] },
+  { p: 'storage/cleanup/drain', m: ['POST'], any: ['storage:write'] },
+  { p: 'storage/cleanup/requeue', m: ['POST'], any: ['storage:write'] },
+  { p: 'storage/backfill', m: ['POST'], any: ['storage:write'] },
   { p: 'db-status', m: GET_METHODS, any: ['database:read'] },
   { p: 'database/performance', m: GET_METHODS, any: ['database:read'] },
   { p: 'database/pool-status', m: GET_METHODS, any: ['database:read'] },
